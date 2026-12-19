@@ -43,7 +43,7 @@ from . import (
     unittest,
 )
 from ._readme_utils import (
-    README_PATH,
+    default_project_readme_path,
     load_readme,
 )
 
@@ -57,7 +57,7 @@ class TestReadmeLoading(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         """Set up class-level fixtures."""
-        cls.readme_path = README_PATH
+        cls.readme_path = default_project_readme_path()
         cls.readme_content = load_readme(cls.readme_path)
 
     def test_readme_exists(self) -> None:
