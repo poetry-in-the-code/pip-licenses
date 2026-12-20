@@ -2,11 +2,13 @@
 
 ### 6.0.3
 
+* Aligned project with [PEP-508](https://peps.python.org/pep-0508) name normalization.
+* Fixed a CWE-238 via adversarial non-PEP-508 filenames.
 * Improved `--summary` output: keep the columns in `Count`, `License` order, so the header matches the rows in every output format, see PR #495 & PR #504
 
 ### 6.0.2
 
-* Discovered and fixed for CWE-22 when handling malicious RECORD metadata while searching for licenses, see PR #484
+* Discovered and fixed for CWE-22 when handling adversarial RECORD metadata while searching for licenses, see PR #484
 * Fixed regression: Fix for disruptive regression in output not selecting compatibility fields
 * Improved readability and test coverage of help text slightly
 * Added Initial contributor notes on new example automation, resolving GHI #479
