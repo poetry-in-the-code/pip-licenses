@@ -38,7 +38,6 @@ import tempfile
 import unittest
 import warnings
 from pathlib import Path
-from unittest.mock import patch
 
 try:
     # CLI / config / output APIs under test
@@ -297,33 +296,67 @@ class TestDeprecationWarnings(unittest.TestCase):
 )
 class TestEndToEndSmoke(unittest.TestCase):
     def test_focused_json_includes_every_license_text(self) -> None:
-        conf = _parse_to_conf(
-            [
-                "--format=json",
-                "--with-license-files",
-                "--without-license-paths",
-                "--packages",
-                "example",
-            ]
-        )
-        for texts in (["MIT text"], ["MIT text", "BSD text"]):
-            with self.subTest(texts=texts):
-                package = {
-                    "name": "example",
-                    "version": "1.0",
-                    "license_classifier": [],
-                    "license_metadata": "MIT",
-                    "license_expression": "MIT",
-                    "license_texts": texts.copy(),
-                }
-                with patch(
-                    "piplicenses.output.tables.get_packages",
-                    return_value=[package],
-                ):
-                    (row,) = json.loads(create_output_string(conf))
-                self.assertIsInstance(row["LicenseTexts"], list)
-                self.assertCountEqual(row["LicenseTexts"], texts)
-                self.assertNotIn("LicenseFiles", row)
+        distributions = {
+            "pip-licenses-test-single": {"LICENSE": "Single package license"},
+            "pip-licenses-test-multiple": {
+                "LICENSE": "Multiple package primary license",
+                "LICENSE-BSD": "Multiple package BSD license",
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for name, licenses in distributions.items():
+                dist_name = name.replace("-", "_")
+                dist_info = Path(directory) / f"{dist_name}-1.0.dist-info"
+                license_dir = dist_info / "licenses"
+                license_dir.mkdir(parents=True)
+                metadata = [
+                    "Metadata-Version: 2.4",
+                    f"Name: {name}",
+                    "Version: 1.0",
+                ]
+                record = [
+                    f"{dist_info.name}/METADATA,,",
+                    f"{dist_info.name}/RECORD,,",
+                ]
+                for filename, license_text in licenses.items():
+                    (license_dir / filename).write_text(
+                        license_text, encoding="utf-8"
+                    )
+                    metadata.append(f"License-File: {filename}")
+                    record.append(f"{dist_info.name}/licenses/{filename},,")
+                (dist_info / "METADATA").write_text(
+                    "\n".join(metadata) + "\n\n", encoding="utf-8"
+                )
+                (dist_info / "RECORD").write_text(
+                    "\n".join(record) + "\n", encoding="utf-8"
+                )
+
+            original_sys_path = sys.path[:]
+            sys.path.insert(0, directory)
+            try:
+                # Both distributions are discoverable during each filtered query.
+                for name, licenses in distributions.items():
+                    with self.subTest(package=name):
+                        conf = _parse_to_conf(
+                            [
+                                "--format=json",
+                                "--with-license-files",
+                                "--without-license-paths",
+                                "--packages",
+                                name,
+                            ]
+                        )
+                        rows = json.loads(create_output_string(conf))
+                        self.assertEqual(len(rows), 1)
+                        row = rows[0]
+                        self.assertEqual(row["Name"], name)
+                        self.assertIsInstance(row["LicenseTexts"], list)
+                        self.assertCountEqual(
+                            row["LicenseTexts"], licenses.values()
+                        )
+                        self.assertNotIn("LicenseFiles", row)
+            finally:
+                sys.path[:] = original_sys_path
 
     def test_create_output_string_json_and_plain_does_not_crash(self) -> None:
         # Basic smoke test invoking output generation for a simple combination
