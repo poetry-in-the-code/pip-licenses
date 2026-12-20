@@ -760,8 +760,45 @@ def _filter_pkg_included_paths(
     """
     Attempt to find the set of package's matching files included on-disk.
     """
-    pkg_files = pkg.files or ()
-    pattern: re.Pattern = re.compile(file_names_rgx)
+
+    def _guard_cwe_248_runtime_type_injection(
+        _raw_pkg: Distribution,
+    ) -> set[PackagePath]:
+        """A crazy guard for crazy inputs.
+
+        Amazingly Python Packages can provide their own
+        Distribution classes and such a class can be crafted so
+        that the files can not even be parsed correctly (e.g. by
+        violating the LSP in a subclass just because it can cause
+        a CWE-248 in another part to via a TypeError) so we need
+        to check carefully here. So we handle the CWE-248 here.
+
+        This must fail closed, and assume no files pass this
+        filter until proven otherwise.
+
+        See-also `DistributionCoreChaosTests.test_malformed_record_does_not_break_metadata_discovery`.
+
+        Not part of the public API.
+        """
+        _tainted_pkg_files: set[PackagePath] = set()
+        if isinstance(pkg, Distribution):
+            try:
+                _tainted_pkg_files = set(
+                    _raw_pkg.files if (_raw_pkg and _raw_pkg.files) else set()
+                )
+            except TypeError as _cwe_248_cause:
+                # TODO: might eventually want a trace diagnostic here once logging is all wired-up...
+                _tainted_pkg_files = (
+                    set()
+                )  # don't even risk a CWE-20 just filter it ALL out!
+        return _tainted_pkg_files
+
+    # now we can trust the type again
+    pkg_files = _guard_cwe_248_runtime_type_injection(pkg) or set()
+    # TODO: DRY this falsey regex thing up eventually
+    pattern: re.Pattern = re.compile(
+        file_names_rgx or r"(?!)"
+    )  # read as "... or falsey re.pattern"
     matched_rel_paths = {
         file for file in pkg_files if pattern.match(file.name)
     }

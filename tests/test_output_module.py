@@ -40,6 +40,9 @@ from ._test_output_tables import (
     CreateLicensesTableHelperTests,  # noqa: F401 -- Import as part of test API
     CreateSummaryTableTests,  # noqa: F401 -- Import as part of test API
 )
+from ._test_distribution_core_chaos import (
+    DistributionCoreChaosTests,  # noqa: F401 -- Import as part of test API
+)
 
 if __name__ == "__main__":
     # Run tests with unittest

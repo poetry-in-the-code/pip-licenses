@@ -78,6 +78,7 @@ from ._prettytable_bridge import (
     HRuleStyle,
     PrettyTable,
 )
+from ._sanitize import sanitize_for_format  # ADDED in v6.0.3
 
 
 def factory_styled_table_with_args(
@@ -279,8 +280,43 @@ def _format_legacy_license_scalar_field(field: str, pkg: _PackageInfo) -> str:
     )
 
 
+def _format_table_guards_for_value(
+    config: Configuration,
+    raw_value: Union[str, list[str], dict[str, Union[str, list[str], None]]],
+    *,
+    dynamic_value_form: Union[list[str], None] = None,
+) -> str:
+    """Handle guarding against trivial table smuggling.
+
+    just because this function returns it, does NOT make a particular output safe,
+    This is just a best-effort attempt to keep the table aligned.
+
+    Not part of public API. It is likely this function and its helpers will merge with
+    `piplicenses.output._sanitation` in the future.
+
+    """
+    _value_as_list: list[str] = dynamic_value_form or []
+    if config.format_ is FormatArg.MARKDOWN:
+        return sanitize_for_format(cast(str, raw_value), format="markdown")
+    elif config.format is FormatArg.RST:
+        return sanitize_for_format(
+            raw_value,  # type: ignore[arg-type]
+            format="ReST",  # experimental
+        )
+    elif config.format is FormatArg.CONFLUENCE:
+        return sanitize_for_format(
+            raw_value,  # type: ignore[arg-type]
+            format="confluence",  # experimental
+        )
+        # may insert other future format sanitation support around here ...
+    else:  # otherwise...
+        if not isinstance(raw_value, str):
+            return sanitize_for_format(_value_as_list, format="plain")  # type: ignore[arg-type]
+        return sanitize_for_format(cast(str, raw_value), format="plain")
+
+
 def _format_dynamic_field_value(
-    args: Configuration,
+    config: Configuration,
     field: str,  # See [GHI-360](https://github.com/poetry-in-the-code/pip-licenses/issues/360)
     value: Union[str, list[str], dict[str, Union[str, list[str], None]]],
 ) -> Union[str, list[str]]:
@@ -296,30 +332,32 @@ def _format_dynamic_field_value(
             value=cast(Iterator[str], [*value]),
         ),
     )
-    if args.format_ is FormatArg.HTML:
+    if config.format_ is FormatArg.HTML:
         return wrap_ul(_value_as_list)
-    if args.format_ in (
+    if config.format_ in (
         FormatArg.JSON,
         FormatArg.PLAIN_VERTICAL,
     ):  # Prototype
         return _value_as_list
-    if not isinstance(value, str):
-        return ", ".join(_value_as_list)
-    return cast(str, value)
+    return _format_table_guards_for_value(
+        config,
+        raw_value=value,
+        dynamic_value_form=_value_as_list,
+    )
 
 
 def _format_mapped_metadata_field(
-    args: Configuration, field: str, pkg: _PackageInfo
+    config: Configuration, field: str, pkg: _PackageInfo
 ) -> Union[str, list[str]]:
     """Format a field through FIELDS_TO_METADATA_KEYS.
 
     Fields that are not mapped, missing from `pkg` or empty become
     `LICENSE_UNKNOWN`.
     """
-    if not args or not field:
+    if not config or not field:
         # See [CWE-1287](https://cwe.mitre.org/data/definitions/1287.html)
         # raise the alarm the caller has a BUG
-        raise ValueError("[CWE-1287] field and args may not be Falsey.")
+        raise ValueError("[CWE-1287] field and config may not be Falsey.")
     if (field not in FIELDS_TO_METADATA_KEYS) or (
         FIELDS_TO_METADATA_KEYS[field] not in pkg
     ):  # Unknown value (e.g. custom/future fields)
@@ -328,8 +366,12 @@ def _format_mapped_metadata_field(
     if not value:  # invalid value (e.g. None)
         return LICENSE_UNKNOWN
     if field in DYNAMIC_FIELD_NAMES:
-        return _format_dynamic_field_value(args, field, value)
-    return cast(str, value)
+        return _format_dynamic_field_value(config, field, value)
+    return _format_table_guards_for_value(
+        config,
+        raw_value=cast(str, value),
+        dynamic_value_form=[],
+    )
 
 
 def _format_field(

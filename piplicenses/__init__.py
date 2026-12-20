@@ -76,6 +76,7 @@ from .constants import (
     LICENSE_EXPRESSION_TOKEN_PATTERN,  # noqa: F401 -- (used by piplicenses._license_expressions)
     LICENSE_UNKNOWN,  # noqa: F401 -- Re-export as part of API
     PATTERN_DELIMITER,
+    PEP508_NAME_PATTERN,  # Re-export as part of API
     PEP735_URL_KEY,  # noqa: F401 -- Re-export as part of API
     # placeholder for future PEP constants
     SUMMARY_FIELD_NAMES,  # noqa: F401 -- (used by piplicenses.output.tables)
@@ -101,6 +102,7 @@ from .sorting import (
 def normalize_pkg_name(pkg_name: str) -> str:
     """Return normalized name according to PEP specification
 
+    See here: https://peps.python.org/pep-0508/#names
     See here: https://peps.python.org/pep-0503/#normalized-names
 
     Args:
@@ -110,7 +112,11 @@ def normalize_pkg_name(pkg_name: str) -> str:
     Returns:
         normalized package name
     """
-    return PATTERN_DELIMITER.sub("-", pkg_name).lower().strip()
+    _match = PEP508_NAME_PATTERN.match(pkg_name) if pkg_name else None
+    if not _match:
+        return ""  # e.g., a string, but still falsey
+    norm_pkg_name: str = _match.group("name") or ""
+    return PATTERN_DELIMITER.sub("-", norm_pkg_name).lower().strip()
 
 
 def normalize_version(version_string: Union[str, None]) -> str:
@@ -161,17 +167,35 @@ def normalize_version(version_string: Union[str, None]) -> str:
     return normalized_version
 
 
-def normalize_pkg_name_and_version(pkg_name_version: str) -> str:
+def normalize_pkg_name_and_version(
+    pkg_name_version: str,
+    *,
+    relaxed: bool = bool(
+        "6.0." in __version__,
+    ),  # WILL become strict default in 6.1+
+) -> str:
     """Return normalized name according to PEP specification
+
+    Prior to version v6.0.3 this only normalized according to PEP-503.
+    This now also normalizes according to PEP-508.
 
     Args:
         pkg_name_version: Package name optionally include version
+        relaxed: (optional, keyword-only) Relaxes the PEP-508 to ignore surrounding spaces.
 
     Returns:
         normalized package name and version
     """
     pkg_name, sep, version = pkg_name_version.partition(":")
-    return normalize_pkg_name(pkg_name) + sep + normalize_version(version)
+    return (
+        normalize_pkg_name(
+            pkg_name.strip(" ")
+            if ("6.0." in __version__ or relaxed is True)
+            else pkg_name
+        )
+        + sep
+        + normalize_version(version)
+    )
 
 
 def deduplicate_and_normalize(
