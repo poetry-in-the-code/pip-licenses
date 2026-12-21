@@ -902,6 +902,21 @@ def _pkg_trusted_root(
         True
         >>>
 
+        A whitespace-only, non-PEP-508 name normalizes to an empty string,
+        so no root is inferred:
+
+        >>> from pathlib import Path
+        >>> from types import SimpleNamespace
+        >>> pkg = SimpleNamespace(
+        ...     _path=Path("metadata"),
+        ...     metadata={"name": "   "},
+        ... )
+        >>> normalize_pkg_name(pkg.metadata["name"]) == ""
+        True
+        >>> _pkg_trusted_root(pkg) is None
+        True
+        >>>
+
     """
     try:
         if trusted_install_root is not None:

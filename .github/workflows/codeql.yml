@@ -66,17 +66,18 @@ jobs:
       if: ${{ !cancelled() && (matrix.language == 'python' || false) }}
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
-        python-version: "${{ vars.PYTHON_DEFAULT || 3.14 }}"
+        python-version: "${{ vars.PYTHON_DEFAULT || 3.15 }}"
     - id: output_python
       name: "bootstrap Python"
       if: ${{ !cancelled() && (matrix.language == 'python' || false) && (steps.build-python.outputs.python-path != null) && (steps.build-python.outputs.python-path != '') }}
+      env:
+        - PYTHON: "${{ steps.build-python.outputs.python-path }}"
+        - PYTHON_VERSION: "${{ steps.build-python.outputs.python-version }}"
       shell: bash
       run: |
         printf "%s\n" "::group::bootstrap-python-env"
-        printf "python-path=%s\n" "${{ steps.build-python.outputs.python-path }}" >> "$GITHUB_OUTPUT"
-        printf "PYTHON=%s\n" "${{ steps.build-python.outputs.python-path }}" >> "$GITHUB_ENV"
-        printf "python-version=%s\n" "${{ steps.build-python.outputs.python-version }}" >> "$GITHUB_OUTPUT"
-        printf "PYTHON_VERSION=%s\n" "${{ steps.build-python.outputs.python-version }}" >> "$GITHUB_ENV"
+        printf "python-path=%s\n" "${PYTHON}" >> "$GITHUB_OUTPUT"
+        printf "python-version=%s\n" "${PYTHON_VERSION}" >> "$GITHUB_OUTPUT"
         printf "%s\n" "::endgroup::"
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: ${{ !cancelled() && (matrix.language == 'python' || false) }}
@@ -98,7 +99,7 @@ jobs:
 
     # Initializes the CodeQL tools for scanning.
     - name: Initialize CodeQL
-      uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       with:
         languages: ${{ matrix.language }}
         # If you wish to specify custom queries, you can do so here or in a config file.
@@ -134,6 +135,6 @@ jobs:
       run: ${PYTHON} -m build
 
     - name: Perform CodeQL Analysis
-      uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       with:
         category: "/language:${{matrix.language}}"

@@ -29,8 +29,10 @@ from importlib.metadata import Distribution
 from pathlib import Path
 from unittest.mock import patch
 
-import piplicenses
-from piplicenses import LICENSE_UNKNOWN
+from piplicenses import (
+    LICENSE_UNKNOWN,
+    __version__,
+)
 from piplicenses.cli import create_parser
 from piplicenses.core import _get_pkg_included_file, get_packages
 
@@ -76,9 +78,7 @@ class DistributionCoreChaosTests(unittest.TestCase):
         self.assertEqual(packages[0]["license_metadata"], large_license)
 
     # WILL change to expected failure in v6.1+
-    @unittest.skipUnless(
-        "6.0." in piplicenses.output.__version__, "legacy v6.0 only"
-    )
+    @unittest.skipUnless("6.0." in __version__, "legacy v6.0 only")
     def test_malformed_record_does_not_break_metadata_discovery(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             site_packages = Path(temp_dir) / "site-packages"
