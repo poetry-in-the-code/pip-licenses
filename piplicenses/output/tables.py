@@ -296,23 +296,26 @@ def _format_table_guards_for_value(
 
     """
     _value_as_list: list[str] = dynamic_value_form or []
-    if config.format_ is FormatArg.MARKDOWN:
-        return sanitize_for_format(cast(str, raw_value), format="markdown")
-    elif config.format_ is FormatArg.RST:
-        return sanitize_for_format(
-            raw_value,  # type: ignore[arg-type]
-            format="ReST",  # experimental
-        )
-    elif config.format_ is FormatArg.CONFLUENCE:
-        return sanitize_for_format(
-            raw_value,  # type: ignore[arg-type]
-            format="confluence",  # experimental
-        )
+    if config.format_ in (
+        FormatArg.MARKDOWN,
+        FormatArg.RST,
+        FormatArg.CONFLUENCE,
         # may insert other future format sanitation support around here ...
+    ):
+        return sanitize_for_format(
+            raw_value,  # type: ignore[arg-type]
+            format_=config.format_,  # experimental
+        )
     else:  # otherwise...
         if not isinstance(raw_value, str):
-            return sanitize_for_format(_value_as_list, format="plain")  # type: ignore[arg-type]
-        return sanitize_for_format(cast(str, raw_value), format="plain")
+            return sanitize_for_format(
+                _value_as_list,  # type: ignore[arg-type]
+                format_=FormatArg.PLAIN,  # experimental (may consider default of None in future)
+            )
+        return sanitize_for_format(
+            cast(str, raw_value),
+            format_=FormatArg.PLAIN,
+        )
 
 
 def _format_dynamic_field_value(

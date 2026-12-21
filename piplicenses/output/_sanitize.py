@@ -31,8 +31,8 @@ Context-specific encoders for displaying third-party values in table cells.
 
 This module provides helpers for rendering values as literal-looking content
 for three specific output contexts: reStructuredText (ReST) grid-table cells,
-Markdown pipe-table cells, and Confluence storage-format XHTML table cells.
-It also provides a `plain` pass-through option.
+Markdown pipe-table cells, and Confluence wiki-markup table cells.
+It also provides a plain pass-through option.
 
 These functions are **not general-purpose sanitizers** and do not make
 arbitrary input safe for every document format or insertion context. Use the
@@ -70,10 +70,10 @@ their values. Unsupported input types raise `TypeError`.
     text in this XHTML context; it is not a table-cell separator. This output
     is not for Confluence's legacy wiki-markup input format.
 
-`sanitize_for_format(value, *, format=...)`
-    Dispatches to one of the format-specific functions. `format` must be
-    `"markdown"`, `"ReST"`, `"confluence"`, or `"plain"`.
-    `"plain"` returns a string input unchanged; other supported input shapes
+`sanitize_for_format(value, *, format_=...)`
+    Dispatches to one of the format-specific functions. `format_` must be
+    a _supported_ `piplicense.cli.pseudo_choices.FormatArg`.
+    `PLAIN` returns a string input unchanged; other supported input shapes
     are normalized and joined with comma-space. Plain output is not encoded
     and is not safe to pass to a markup renderer as untrusted content.
 
@@ -131,7 +131,11 @@ These are internal utils; not general purpose sanitizers.
 """
 
 from html import escape
-from typing import Literal, Union
+from typing import Union
+
+from ..cli.pseudo_choices import (
+    FormatArg,
+)
 
 # see [GHI-360](https://github.com/poetry-in-the-code/pip-licenses/issues/360)
 # eventually these probably go elsewhere and should just be imported here
@@ -139,9 +143,6 @@ Value = Union[str, bytes, None]  # e.g., GHI-360 -- should this be strLike
 Input = Union[
     str, bytes, set[Value], list[Value], None
 ]  # GHI-360 -- setLike of strings
-Format = Literal[
-    "markdown", "ReST", "confluence", "plain"
-]  # GHI-360 -- should these be formatArg.* or kept separate?
 
 
 def _to_text(value: Value) -> str:
@@ -414,40 +415,42 @@ def sanitize_confluence_table_cell(value: Input) -> str:
     )
 
 
-def sanitize_for_format(value: Input, *, format: Format) -> str:
+def sanitize_for_format(
+    value: Input,
+    *,
+    format_: FormatArg = FormatArg.PLAIN,
+) -> str:
     """Dispatch sanitization according to the requested output format.
 
-    ``plain`` passes a string through unchanged. Other supported shapes are
+    `FormatArg.PLAIN` passes a string through unchanged. Other supported shapes are
     normalized and comma-space joined in plain mode.
 
-    >>> sanitize_for_format("raw | text", format="plain")
+    >>> sanitize_for_format("raw | text", format_=FormatArg.PLAIN)
     'raw | text'
-    >>> sanitize_for_format(["one", None], format="plain")
+    >>> sanitize_for_format(["one", None], format_=FormatArg.PLAIN)
     'one, None'
-    >>> sanitize_for_format("x|y", format="markdown") == '`x\\|y`'
+    >>> sanitize_for_format("x|y", format_=FormatArg.MARKDOWN) == '`x\\|y`'
     True
-    >>> sanitize_for_format("x|y", format="ReST")
+    >>> sanitize_for_format("x|y", format_=FormatArg.RST)
     '``x\\\\x7cy``'
-    >>> sanitize_for_format("x|y", format="confluence")
+    >>> sanitize_for_format("x|y", format_=FormatArg.CONFLUENCE)
     '<code>x|y</code>'
-    >>> sanitize_for_format("x", format="unknown")
+    >>> sanitize_for_format("x", format_=None)
     Traceback (most recent call last):
     ...
-    ValueError: format must be 'markdown', 'ReST', 'confluence', or 'plain'
+    ValueError: format must be MARKDOWN, RST, CONFLUENCE, or PLAIN
     """
-    if format == "markdown":
+    if format_ == FormatArg.MARKDOWN:
         return sanitize_markdown_table_cell(value)
-    if format == "ReST":
+    if format_ == FormatArg.RST:
         return sanitize_rest_table_cell(value)
-    if format == "confluence":
+    if format_ == FormatArg.CONFLUENCE:
         return sanitize_confluence_table_cell(value)
-    if format == "plain":
+    if format_ == FormatArg.PLAIN:  # MAY CHANGE IN v6.1+ to also accept None
         if isinstance(value, str):
             return value
         return ", ".join(_values(value))
-    raise ValueError(
-        "format must be 'markdown', 'ReST', 'confluence', or 'plain'"
-    )
+    raise ValueError("format must be MARKDOWN, RST, CONFLUENCE, or PLAIN")
 
 
 __all__ = [

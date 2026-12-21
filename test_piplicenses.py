@@ -2804,17 +2804,58 @@ def test_verify_args(
 
 
 def test_normalize_pkg_name() -> None:
+    """Testing for PEP-503 and PEP-508 normalization."""
     expected_normalized_name = "pip-licenses"
 
     assert normalize_pkg_name("pip_licenses") == expected_normalized_name
     assert normalize_pkg_name("pip.licenses") == expected_normalized_name
     assert normalize_pkg_name("Pip-Licenses") == expected_normalized_name
-    # GHI-519 -- ASCII limits
-    assert normalize_pkg_name("Pip-Lİcenses") == ""  # PEP-508 says ASCII only
-    assert normalize_pkg_name("") == ""  # trivial invalid case
+
+
+def test_normalize_pkg_name_recurse() -> None:
+    """Additional testing for PEP-508 recursive check."""
+    expected_normalized_name = "pip-licenses"
+    # and to ensure it actually is canonical
+    normalized_name = normalize_pkg_name(expected_normalized_name)
+    # and for stability
+    assert normalize_pkg_name("pip_licenses") == normalized_name
+    assert normalize_pkg_name("Pip-Licenses") == normalized_name
+    assert normalize_pkg_name("Pip_licenses") == normalized_name
+
+
+def test_normalize_pkg_name_with_non_matching() -> None:
+    """Additional testing for PEP-508 mis-matched checks."""
+    expected_normalized_name = "pip-licenses"
+    # and to ensure it actually is canonical
+    normalized_name = normalize_pkg_name(expected_normalized_name)
+    # and negative test
+    assert expected_normalized_name != ""
+    for _variant in [
+        "piplicenses",
+        "PiPLicenses",
+        "pip",
+        "anyother",
+    ]:
+        assert normalize_pkg_name(_variant) != expected_normalized_name
+        assert normalize_pkg_name(_variant) != normalized_name
+        assert normalize_pkg_name(_variant) != ""
+
+
+def test_normalize_pkg_name_with_chaos_matching() -> None:
+    """Additional testing for PEP-508 chaos empty checks."""
+    expected_normalized_name = ""
+    # GHI-519 -- ASCII only limits -- PEP-508
+    assert (
+        normalize_pkg_name(expected_normalized_name)
+        == expected_normalized_name
+    )
+    assert normalize_pkg_name("pip+licenses") == expected_normalized_name
+    assert normalize_pkg_name("Pip-Lİcenses") == expected_normalized_name
+    assert normalize_pkg_name("") == expected_normalized_name
 
 
 def test_normalize_pkg_name_chaos() -> None:
+    """Additional testing for PEP-508 case-change rejects."""
     expected_normalized_name = ""
     assert (
         normalize_pkg_name("İ") == expected_normalized_name
@@ -2824,7 +2865,7 @@ def test_normalize_pkg_name_chaos() -> None:
     assert normalize_pkg_name("K") == expected_normalized_name  # noqa: RUF001 -- PEP-508
     assert (
         normalize_pkg_name(" ") == expected_normalized_name
-    )  # trivial space case
+    )  # trivial PEP-508 space-case
 
 
 def test_normalize_version() -> None:

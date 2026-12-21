@@ -103,8 +103,11 @@ def _unescaped_pipe_count(line: str) -> int:
 
 
 class DistributionTableSmugglingTests(unittest.TestCase):
+    """Tests for anti table smuggling hardening."""
+
+    @staticmethod
     def _render(
-        self, tmp_path: Path, summary: str, format_name: str
+        tmp_path: Path, summary: str, format_name: str
     ) -> tuple[_PackageInfo, str]:
         site_packages = tmp_path / "site-packages"
         site_packages.mkdir()

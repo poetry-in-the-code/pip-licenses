@@ -71,8 +71,8 @@ jobs:
       name: "bootstrap Python"
       if: ${{ !cancelled() && (matrix.language == 'python' || false) && (steps.build-python.outputs.python-path != null) && (steps.build-python.outputs.python-path != '') }}
       env:
-        - PYTHON: "${{ steps.build-python.outputs.python-path }}"
-        - PYTHON_VERSION: "${{ steps.build-python.outputs.python-version }}"
+        PYTHON: "${{ steps.build-python.outputs.python-path }}"
+        PYTHON_VERSION: "${{ steps.build-python.outputs.python-version }}"
       shell: bash
       run: |
         printf "%s\n" "::group::bootstrap-python-env"
@@ -132,8 +132,8 @@ jobs:
       id: build
       if: ${{ !cancelled() && (matrix.language == 'python' || false) }}
       env:
-        - PYTHON: "${{ steps.build-python.outputs.python-path }}"
-        - PYTHON_VERSION: "${{ steps.build-python.outputs.python-version }}"
+        PYTHON: "${{ steps.build-python.outputs.python-path }}"
+        PYTHON_VERSION: "${{ steps.build-python.outputs.python-version }}"
       shell: bash
       run: ${PYTHON} -m build
 
