@@ -41,6 +41,7 @@ from ._distribution_fixture import PackageSpec, create_distribution_fixture
 
 
 class DistributionCoreChaosTests(unittest.TestCase):
+    """New v6.0.4 chaos testing prototype."""
     def _packages(self, site_packages: Path, *options: str) -> list[dict]:
         args = create_parser().parse_args(["--from=mixed", *options])
         with patch(
