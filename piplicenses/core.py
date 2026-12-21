@@ -915,6 +915,8 @@ def _pkg_trusted_root(
             _norm_pkg_package_dir_name = normalize_pkg_name(
                 pkg.metadata["name"]
             )
+            if not _norm_pkg_package_dir_name:
+                return None  # fail closed if falsey (mitigates a CWE-22)
             _candidate_sys_path = str(pkg.locate_file(""))
             _candidate_root = Path(
                 pkg.locate_file(_norm_pkg_package_dir_name).resolve(

@@ -185,8 +185,10 @@ class DistributionPEP508ChaosTests(unittest.TestCase):
         package = _package(payload)
 
         # These are acceptance tests for the table-cell boundary: keep a
-        # malicious multiline value in one physical package row, with only
-        # the three configured columns.
+        # malicious multiline value in one physical package row (not line), with only
+        # the three configured columns (which may depending on format be 1 or more lines).
+        # we fail the single line test as the rendered.splitline either expands the `\n`
+        # or truncated the cell somewhere between SAFE and FORGED
         for format_name in ("markdown", "rst", "confluence"):
             with self.subTest(format=format_name):
                 rendered = _render(format_name, package)
