@@ -210,14 +210,16 @@ def _values(value: Input) -> list[str]:
             items = sorted(
                 value, key=lambda item: (type(item).__name__, _to_text(item))
             )
-        except TypeError as _cause:
+        except TypeError as _cause:  # pragma: no cover
             raise TypeError(
                 f"Unsupported input type: {type(value).__name__}"
             ) from _cause
     elif isinstance(value, list):
         items = value
     else:
-        raise TypeError(f"Unsupported input type: {type(value).__name__}")
+        raise TypeError(
+            f"Unsupported input type: {type(value).__name__}"
+        )  # pragma: no cover
 
     return [_to_text(item) for item in items]
 

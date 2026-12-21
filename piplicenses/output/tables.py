@@ -298,12 +298,12 @@ def _format_table_guards_for_value(
     _value_as_list: list[str] = dynamic_value_form or []
     if config.format_ is FormatArg.MARKDOWN:
         return sanitize_for_format(cast(str, raw_value), format="markdown")
-    elif config.format is FormatArg.RST:
+    elif config.format_ is FormatArg.RST:
         return sanitize_for_format(
             raw_value,  # type: ignore[arg-type]
             format="ReST",  # experimental
         )
-    elif config.format is FormatArg.CONFLUENCE:
+    elif config.format_ is FormatArg.CONFLUENCE:
         return sanitize_for_format(
             raw_value,  # type: ignore[arg-type]
             format="confluence",  # experimental
