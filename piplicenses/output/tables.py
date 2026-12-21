@@ -266,9 +266,17 @@ def _is_legacy_license_scalar_field(field: str) -> bool:
 def _format_legacy_license_scalar_field(field: str, pkg: _PackageInfo) -> str:
     """Format a singular v6.0 license field from its legacy scalar.
 
+    A package without a license file has no legacy scalar in `pkg`
+    (unknown values are dropped before output), so a missing or empty
+    value falls back to `LICENSE_UNKNOWN` instead of raising KeyError.
+
     WILL be REMOVED in v6.1+
     """
-    return cast(str, pkg[FIELDS_TO_METADATA_KEYS[field]])
+    return cast(
+        str,
+        pkg.get(FIELDS_TO_METADATA_KEYS[field], LICENSE_UNKNOWN)
+        or LICENSE_UNKNOWN,
+    )
 
 
 def _format_dynamic_field_value(
@@ -372,9 +380,19 @@ def create_summary_table(args: Configuration) -> PrettyTable:
         for pkg in get_packages(args)
     )
 
-    table = factory_styled_table_with_args(args, SUMMARY_FIELD_NAMES)
+    # SUMMARY_FIELD_NAMES is an unordered set, so the column order is chosen
+    # here and each row is built by field name: the header and the values
+    # then agree whatever order the set iterates in.
+    fields = sorted(SUMMARY_FIELD_NAMES)
+    table = factory_styled_table_with_args(args, fields)
     for license, count in counts.items():
-        table.add_row([count, license])
+        if not license or not isinstance(count, int):  # pragma: no cover
+            continue  # don't report falsey stuff (e.g., None, "", '', etc.) in summary
+        values: dict[str, Union[int, str]] = {
+            "Count": count,
+            "License": license,
+        }
+        table.add_row([values[field] for field in fields])
     return table
 
 
