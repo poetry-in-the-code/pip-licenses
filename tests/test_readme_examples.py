@@ -106,22 +106,27 @@ class TestReadmePaths(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             _readme_utils.load_readme(readme.parent)
 
-    def test_symlinked_checkout(self) -> None:
-        target = self.root.parent / "renamed checkout"
-        (target / "docs" / "examples").mkdir(parents=True)
-        (target / "README.md").write_text("Linked README", encoding="utf-8")
-        try:
-            self.root.symlink_to(target, target_is_directory=True)
-        except (NotImplementedError, OSError) as exc:
-            self.skipTest(f"symlinks are unavailable: {exc}")
+    def test_renamed_checkout(self) -> None:
+        readme_text = "Checkout README"
+        (self.root / "docs" / "examples").mkdir(parents=True)
+        (self.root / "README.md").write_text(readme_text, encoding="utf-8")
         self.assertEqual(_readme_utils.default_project_dir(), self.root)
+
+        renamed_root = self.root.rename(self.root.parent / "renamed checkout")
+        _readme_utils.__file__ = str(
+            renamed_root / "tests" / "_readme_utils.py"
+        )
+
+        self.assertEqual(_readme_utils.default_project_dir(), renamed_root)
         self.assertEqual(
-            _readme_utils.default_project_readme_path(), self.root / "README.md"
+            _readme_utils.default_project_readme_path(),
+            renamed_root / "README.md",
         )
         self.assertEqual(
-            _readme_utils.default_examples_dir(), self.root / "docs" / "examples"
+            _readme_utils.default_examples_dir(),
+            renamed_root / "docs" / "examples",
         )
-        self.assertEqual(_readme_utils.load_readme(), "Linked README")
+        self.assertEqual(_readme_utils.load_readme(), readme_text)
 
 
 if __name__ == "__main__":

@@ -43,7 +43,6 @@ from ._examples import (
 
 def default_project_dir() -> Path:
     """Return the project directory relative to this helper."""
-    # Keep the checkout's symlink spelling for example discovery.
     project_dir = Path(__file__).parents[1]
     if not project_dir.is_dir():
         msg = f"Worktree directory not found: {project_dir}"
