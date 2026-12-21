@@ -2809,6 +2809,22 @@ def test_normalize_pkg_name() -> None:
     assert normalize_pkg_name("pip_licenses") == expected_normalized_name
     assert normalize_pkg_name("pip.licenses") == expected_normalized_name
     assert normalize_pkg_name("Pip-Licenses") == expected_normalized_name
+    # GHI-519 -- ASCII limits
+    assert normalize_pkg_name("Pip-Lİcenses") == ""  # PEP-508 says ASCII only
+    assert normalize_pkg_name("") == ""  # trivial invalid case
+
+
+def test_normalize_pkg_name_chaos() -> None:
+    expected_normalized_name = ""
+    assert (
+        normalize_pkg_name("İ") == expected_normalized_name
+    )  # PEP-508 says ASCII only
+    assert normalize_pkg_name("ı") == expected_normalized_name  # noqa: RUF001 -- PEP-508
+    assert normalize_pkg_name("ſ") == expected_normalized_name  # noqa: RUF001 -- PEP-508
+    assert normalize_pkg_name("K") == expected_normalized_name  # noqa: RUF001 -- PEP-508
+    assert (
+        normalize_pkg_name(" ") == expected_normalized_name
+    )  # trivial space case
 
 
 def test_normalize_version() -> None:

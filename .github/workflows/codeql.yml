@@ -131,6 +131,9 @@ jobs:
     - name: Build
       id: build
       if: ${{ !cancelled() && (matrix.language == 'python' || false) }}
+      env:
+        - PYTHON: "${{ steps.build-python.outputs.python-path }}"
+        - PYTHON_VERSION: "${{ steps.build-python.outputs.python-version }}"
       shell: bash
       run: ${PYTHON} -m build
 

@@ -26,8 +26,9 @@
 # SOFTWARE.
 
 
+from re import ASCII as re_ASCII
+from re import IGNORECASE as re_IGNORECASE
 from re import (
-    IGNORECASE,
     Pattern,
     compile,
 )
@@ -142,7 +143,7 @@ KNOWN_URL_SUB_KEYS = (
 # from PEP-508
 PEP508_NAME_PATTERN = compile(
     r"(?:^(?P<name>[A-Z0-9]|[A-Z0-9][A-Z0-9._-]*[A-Z0-9])\Z)",
-    IGNORECASE,
+    re_ASCII | re_IGNORECASE,
 )
 """Core Metadata Spec name normalization pattern (PEP-508).
 
