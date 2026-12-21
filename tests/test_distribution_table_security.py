@@ -124,12 +124,15 @@ class DistributionTableSmugglingTests(unittest.TestCase):
 
                 # Core must retain the actual metadata value.
                 self.assertEqual(package["summary"], summary)
-
-                row = next(
-                    line
-                    for line in rendered.splitlines()
-                    if "CELL-START" in line
-                )
+                row = ""
+                try:
+                    row = next(
+                        line
+                        for line in rendered.splitlines()
+                        if "CELL-START" in line
+                    )
+                except (StopIteration, RuntimeError) as _stop_cause:
+                    self.fail(_stop_cause)
                 if format_name == "markdown":
                     self.assertEqual(
                         _unescaped_pipe_count(row),
@@ -165,9 +168,13 @@ class DistributionTableSmugglingTests(unittest.TestCase):
                 )
                 # check how it reaches
                 lines = rendered.splitlines()
-                start_line = next(
-                    line for line in lines if "ROW-START" in line
-                )
+                start_line = ""
+                try:
+                    start_line = next(
+                        line for line in lines if "ROW-START" in line
+                    )
+                except (StopIteration, RuntimeError) as _stop_cause:
+                    self.fail(_stop_cause)
 
                 # The input's second line must not become a separate physical
                 # row. Escaping/encoding it onto the original row is allowed.
@@ -238,11 +245,15 @@ class DistributionTableSmugglingTests(unittest.TestCase):
                 )
 
                 self.assertEqual(package["summary"], summary)
-                row = next(
-                    line
-                    for line in rendered.splitlines()
-                    if "INLINE-START" in line
-                )
+                row = ""
+                try:
+                    row = next(
+                        line
+                        for line in rendered.splitlines()
+                        if "INLINE-START" in line
+                    )
+                except (StopIteration, RuntimeError) as _stop_cause:
+                    self.fail(_stop_cause)
                 self.assertIn("label", row)
                 self.assertEqual(
                     _unescaped_pipe_count(row),
