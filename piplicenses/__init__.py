@@ -188,11 +188,7 @@ def normalize_pkg_name_and_version(
     """
     pkg_name, sep, version = pkg_name_version.partition(":")
     return (
-        normalize_pkg_name(
-            pkg_name.strip(" ")
-            if ("6.0." in __version__ or relaxed is True)
-            else pkg_name
-        )
+        normalize_pkg_name(pkg_name.strip(" ") if relaxed else pkg_name)
         + sep
         + normalize_version(version)
     )
