@@ -290,8 +290,6 @@ def sanitize_rest_table_cell(value: Input) -> str:
     )
 
 
-# ruff can't handle docstring testing gracefully here so we also fence the function in pragma...
-# ruff: disable[W605]
 def _encode_markdown_code_span(text: str) -> str:
     """Encode one value as a Markdown inline code span.
 
@@ -301,7 +299,7 @@ def _encode_markdown_code_span(text: str) -> str:
 
     >>> _encode_markdown_code_span("plain")
     '`plain`'
-    >>> _encode_markdown_code_span("a|b") == r'`a\|b`'
+    >>> _encode_markdown_code_span("a|b") == "`a\\|b`"
     True
     >>> _encode_markdown_code_span("a\\nb\\rc\\td")
     '`a\\\\nb\\\\rc\\\\td`'
@@ -338,10 +336,6 @@ def _encode_markdown_code_span(text: str) -> str:
         content = f" {content} "
 
     return f"{fence}{content}{fence}"
-
-
-# ruff: enable[W605]
-# end of _encode_markdown_code_span ruff fencing (e.g., mind the gap)
 
 
 def sanitize_markdown_table_cell(value: Input) -> str:
