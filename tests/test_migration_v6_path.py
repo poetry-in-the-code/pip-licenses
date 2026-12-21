@@ -295,6 +295,8 @@ class TestDeprecationWarnings(unittest.TestCase):
     CLASS_IMPORT_ERROR is not None, "Required piplicenses APIs not importable"
 )
 class TestFocusedJson(unittest.TestCase):
+    """Check that filtered JSON includes all license texts without paths."""
+
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
