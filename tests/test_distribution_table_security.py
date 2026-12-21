@@ -76,9 +76,9 @@ def _run_fixture(
     # Keep real metadata discovery and output formatting; constrain discovery
     # to this test's temporary environment instead of the host environment.
     with patch(
-            "piplicenses.core._check_python_arg_for_search_path",
-            return_value=[str(site_packages)],
-        ):
+        "piplicenses.core._check_python_arg_for_search_path",
+        return_value=[str(site_packages)],
+    ):
         packages = list(core.get_packages(args))
         rendered = create_output_string(args)
 

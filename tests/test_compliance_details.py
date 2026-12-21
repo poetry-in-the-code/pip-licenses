@@ -35,9 +35,10 @@ This module tests the internal components related to compliance.
 from . import unittest
 
 # MARK: Test Classes
-from test_core_pep_508_chaos import (
+from ._test_core_pep_508_chaos import (
     DistributionPEP508ChaosTests,  # noqa: F401 -- Import as part of test API
 )
+
 # TODO: move version normalization tests into a module and import here
 
 if __name__ == "__main__":
