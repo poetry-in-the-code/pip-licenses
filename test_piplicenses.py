@@ -1932,6 +1932,40 @@ class CoreHelperTestCase(unittest.TestCase):
         self.assertEqual(pkg_info["license_files"], ["LICENSE"])
         self.assertEqual(pkg_info["license_texts"], ["OWN"])
 
+    def test_license_file_fallback_rejects_sibling_dist_info_within_install_root(
+        self,
+    ) -> None:
+        """Fallback search rejects sibling .dist-info files inside the install root."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            site = Path(tmp_dir) / "site"
+            dist_info = site / "trav-1.0.dist-info"
+            sibling_dist_info = site / "sibling-1.0.dist-info"
+            dist_info.mkdir(parents=True)
+            sibling_dist_info.mkdir(parents=True)
+            (sibling_dist_info / "LICENSE").write_text(
+                "SIBLING SECRET", encoding="utf-8"
+            )
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: trav\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            (dist_info / "LICENSE").write_text("OWN", encoding="utf-8")
+            (dist_info / "RECORD").write_text(
+                "trav-1.0.dist-info/METADATA,,\n"
+                "trav-1.0.dist-info/LICENSE,,\n"
+                "sibling-1.0.dist-info/LICENSE,,\n"
+                "trav-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            pkg_info = piplicenses.core._get_pkg_info(
+                pkg, with_license_files=True
+            )
+
+        self.assertEqual(pkg_info["license_files"], ["LICENSE"])
+        self.assertEqual(pkg_info["license_texts"], ["OWN"])
+
     @staticmethod
     def _deny_open_for(blocked_paths: set[Path]) -> Callable[..., object]:
         real_open = builtins.open
@@ -2148,6 +2182,200 @@ class CoreHelperTestCase(unittest.TestCase):
                     ),
                     (str(readable.resolve()), "READABLE"),
                 )
+
+    @staticmethod
+    def _deny_access_for(blocked_paths: set[Path]) -> Callable[..., bool]:
+        real_access = os.access
+        resolved_blocked = {path.resolve() for path in blocked_paths}
+
+        def guarded_access(
+            path: Union[str, bytes, os.PathLike[str], os.PathLike[bytes], int],
+            mode: int,
+            *args: Any,
+            **kwargs: Any,
+        ) -> bool:
+            try:
+                candidate = (
+                    None
+                    if isinstance(path, int)
+                    else Path(os.fsdecode(path)).resolve()
+                )
+            except (TypeError, OSError):
+                candidate = None
+            if candidate in resolved_blocked:
+                return False
+            return real_access(path, mode, *args, **kwargs)
+
+        return guarded_access
+
+    def test_license_file_fallback_rejects_symlink_outside_dist_info_within_install_root(
+        self,
+    ) -> None:
+        """Fallback search rejects symlinks escaping .dist-info into the install root."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            site = Path(tmp_dir) / "site"
+            dist_info = site / "trav-1.0.dist-info"
+            sibling_pkg = site / "sibling_pkg"
+            dist_info.mkdir(parents=True)
+            sibling_pkg.mkdir(parents=True)
+            sibling_license = sibling_pkg / "LICENSE"
+            sibling_license.write_text("SIBLING SECRET", encoding="utf-8")
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: trav\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            (dist_info / "LICENSE").write_text("OWN", encoding="utf-8")
+            try:
+                (dist_info / "LICENSE.sibling").symlink_to(sibling_license)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlinks are unavailable: {exc}")
+            (dist_info / "RECORD").write_text(
+                "trav-1.0.dist-info/METADATA,,\n"
+                "trav-1.0.dist-info/LICENSE,,\n"
+                "trav-1.0.dist-info/LICENSE.sibling,,\n"
+                "trav-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            pkg_info = piplicenses.core._get_pkg_info(
+                pkg, with_license_files=True
+            )
+
+        self.assertEqual(pkg_info["license_files"], ["LICENSE"])
+        self.assertEqual(pkg_info["license_texts"], ["OWN"])
+
+    def test_read_contained_file_text_checks_readability_before_open(
+        self,
+    ) -> None:
+        """GHI-526: _read_contained_file_text enforces readability before opening."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dist_info = Path(tmp_dir) / "acc-1.0.dist-info"
+            dist_info.mkdir()
+            unreadable = dist_info / "LICENSE"
+            unreadable.write_text("SECRET", encoding="utf-8")
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.4\nName: acc\nVersion: 1.0\n"
+                "License-File: LICENSE\n",
+                encoding="utf-8",
+            )
+            (dist_info / "RECORD").write_text(
+                "acc-1.0.dist-info/METADATA,,\n"
+                "acc-1.0.dist-info/LICENSE,,\n"
+                "acc-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+            rel_path = PackagePath("acc-1.0.dist-info/LICENSE")
+
+            with (
+                patch(
+                    "piplicenses.core.os.access",
+                    side_effect=self._deny_access_for({unreadable}),
+                ),
+                patch(
+                    "builtins.open",
+                    side_effect=AssertionError("open should not be called"),
+                ),
+            ):
+                self.assertEqual(
+                    piplicenses.core._read_contained_file_text(
+                        pkg, rel_path, ignore_permission_error=True
+                    ),
+                    (None, None),
+                )
+                with self.assertRaises(PermissionError):
+                    piplicenses.core._read_contained_file_text(
+                        pkg, rel_path, ignore_permission_error=False
+                    )
+
+    def test_declared_license_file_resolution_permission_error_propagates(
+        self,
+    ) -> None:
+        """GHI-526: PermissionError during Path.resolve propagates for declared files."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dist_info = Path(tmp_dir) / "res-1.0.dist-info"
+            (dist_info / "licenses").mkdir(parents=True)
+            unreadable = dist_info / "licenses" / "NOTICE"
+            unreadable.write_text("SECRET", encoding="utf-8")
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.4\nName: res\nVersion: 1.0\n"
+                "License-File: NOTICE\n",
+                encoding="utf-8",
+            )
+            (dist_info / "RECORD").write_text(
+                "res-1.0.dist-info/METADATA,,\n"
+                "res-1.0.dist-info/licenses/NOTICE,,\n"
+                "res-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+            real_resolve = Path.resolve
+            blocked = unreadable
+
+            def guarded_resolve(path_obj: Path, strict: bool = False) -> Path:
+                if path_obj == blocked:
+                    raise PermissionError(f"cannot search {path_obj}")
+                return real_resolve(path_obj, strict=strict)
+
+            with patch.object(
+                Path, "resolve", autospec=True, side_effect=guarded_resolve
+            ):
+                self.assertIsNone(
+                    piplicenses.core._contained_pkg_file(
+                        pkg, PackagePath("res-1.0.dist-info/licenses/NOTICE")
+                    )
+                )
+                with self.assertRaises(PermissionError):
+                    piplicenses.core._get_pkg_info(
+                        pkg, with_license_files=True
+                    )
+
+    def test_other_files_skip_unreadable_and_stay_paired(self) -> None:
+        """GHI-526: with_other_files keeps other_files and other_texts aligned."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            dist_info = root / "oth-1.0.dist-info"
+            dist_info.mkdir()
+            (root / "oth").mkdir()
+            unreadable = root / "oth" / "AUTHORS"
+            readable = root / "oth" / "LEGAL"
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: oth\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            unreadable.write_text("SECRET AUTHORS", encoding="utf-8")
+            readable.write_text("LEGAL TEXT", encoding="utf-8")
+            (dist_info / "RECORD").write_text(
+                "oth-1.0.dist-info/METADATA,,\n"
+                "oth/AUTHORS,,\n"
+                "oth/LEGAL,,\n"
+                "oth-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            with patch(
+                "builtins.open",
+                side_effect=self._deny_open_for({unreadable}),
+            ):
+                pkg_info = piplicenses.core._get_pkg_info(
+                    pkg, with_other_files=True
+                )
+
+            self.assertEqual(pkg_info["other_files"], ["oth/LEGAL"])
+            self.assertEqual(pkg_info["other_texts"], ["LEGAL TEXT"])
+
+            with patch(
+                "builtins.open",
+                side_effect=self._deny_open_for({unreadable, readable}),
+            ):
+                empty_info = piplicenses.core._get_pkg_info(
+                    pkg, with_other_files=True
+                )
+
+            self.assertEqual(empty_info["other_files"], [])
+            self.assertNotIn("other_texts", empty_info)
 
     def test_bad_call_of_get_pkg_info_when_passing_junk(self) -> None:
         """Tests that args for `piplicenses.core._get_pkg_info` are type validated at runtime.

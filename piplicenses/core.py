@@ -33,6 +33,8 @@ The core of the pip-licenses module.
 To be documented.
 """
 
+import errno
+import os
 import sys
 from collections.abc import (
     Callable,
@@ -425,23 +427,42 @@ METADATA_KEYS: dict[
 
 
 def _read_contained_file_text(
-    abs_path: Path,
+    pkg: Distribution,
+    rel_path: PackagePath,
     *,
+    trusted_install_root: Union[Path, None] = None,
     ignore_permission_error: bool = False,
-) -> Union[str, None]:
-    """Read UTF-8 text from a contained package file.
+) -> tuple[Union[Path, None], Union[str, None]]:
+    """Resolve, validate, and read UTF-8 text from a contained package file.
 
-    Returns ``None`` on ``PermissionError`` when ``ignore_permission_error`` is
-    ``True``; otherwise propagates the error.
+    Enforces package containment via :func:`_contained_pkg_file` and checks
+    readability with :func:`os.access` before opening the file. Returns
+    ``(None, None)`` when the path is missing, uncontained, or unreadable with
+    ``ignore_permission_error=True``; otherwise propagates
+    ``PermissionError``.
     """
+    abs_path = _contained_pkg_file(
+        pkg,
+        rel_path,
+        trusted_install_root=trusted_install_root,
+        ignore_permission_error=ignore_permission_error,
+    )
+    if abs_path is None:
+        return (None, None)
+    if not os.access(abs_path, os.R_OK):
+        if ignore_permission_error:
+            return (None, None)
+        raise PermissionError(
+            errno.EACCES, os.strerror(errno.EACCES), str(abs_path)
+        )
     try:
         with open(
             abs_path, encoding="utf-8", errors="backslashreplace"
         ) as file_handle:
-            return file_handle.read()
+            return (abs_path, file_handle.read())
     except PermissionError:
         if ignore_permission_error:
-            return None
+            return (None, None)
         raise
 
 
@@ -486,18 +507,12 @@ def _read_pkg_included_file(
     included_file = None
     included_text = LICENSE_UNKNOWN
     for rel_path in matched_rel_paths:
-        ## was abs_path = Path(str(pkg.locate_file(rel_path)))
-        abs_path = _contained_pkg_file(
+        abs_path, file_text = _read_contained_file_text(
             pkg,
             rel_path,
-        )  # restricted as of v6.0.2
-        if not abs_path or not abs_path.is_file():
-            continue  # pragma: no cover
-        file_text = _read_contained_file_text(
-            abs_path,
             ignore_permission_error=ignore_permission_error,
         )
-        if file_text is None:
+        if abs_path is None or file_text is None:
             continue
         included_file = str(abs_path)
         included_text = file_text
@@ -660,6 +675,13 @@ def _get_pkg_info(
         # GHI-526 -- unreadable discovered fallback files are skipped so a
         # permission failure does not abort the listing; file names and texts
         # are recorded together to stay aligned.
+        metadata_dir = getattr(pkg, "_path", None)
+        dist_info_root = (
+            Path(str(metadata_dir))
+            if metadata_dir is not None
+            and Path(str(metadata_dir)).name.endswith(".dist-info")
+            else None
+        )
         for rel_path in sorted(
             _filter_pkg_included_paths(pkg, LEGACY_LICENSE_BY_FILE_PATTERN),
             key=lambda rel_path: rel_path.as_posix(),
@@ -670,15 +692,15 @@ def _get_pkg_info(
                 or ".." in rel_path.parts
             ):
                 continue
-            # Same containment check as the other readers (GHSA-v5g4-rj82-j6hf)
-            abs_path = _contained_pkg_file(pkg, rel_path)
-            if abs_path is None:
-                continue
-            text = _read_contained_file_text(
-                abs_path,
+            # Restrict fallback matches to the distribution's `.dist-info`
+            # directory (GHSA-v5g4-rj82-j6hf).
+            abs_path, text = _read_contained_file_text(
+                pkg,
+                rel_path,
+                trusted_install_root=dist_info_root,
                 ignore_permission_error=True,
             )
-            if text is None:
+            if abs_path is None or text is None:
                 continue
             fallback_files.append("/".join(rel_path.parts[1:]))
             fallback_texts.append(text)
@@ -708,26 +730,24 @@ def _get_pkg_info(
             pkg_info["license_texts"] = cast(list[str], pkg_texts)
 
     if _with_other_files:  # conditional for < v6+
-        pkg_info["other_files"] = list(
-            _filter_pkg_included_files(pkg, LICENSE_BY_OTHER_FILE_PATTERN),
-        )
-        pkg_other_texts: Union[list[Union[str, None]], None] = (
-            _get_pkg_license_texts_from_disk(
+        other_files: list[str] = []
+        other_texts: list[str] = []
+        for rel_path in sorted(
+            _filter_pkg_included_paths(pkg, LICENSE_BY_OTHER_FILE_PATTERN),
+            key=lambda rel_path: rel_path.as_posix(),
+        ):
+            abs_path, text = _read_contained_file_text(
                 pkg,
-                # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
-                # mypy demands this be a list[Union[str, None]] but
-                # we are actually checking for NoneType elements at runtime
-                # plus this is just a workaround to ensure no regressions,
-                # and refactoring is just technical-debt
-                filelist=cast(list[str], pkg_info["other_files"])  # type: ignore[arg-type]
-                if pkg_info[
-                    "other_files"
-                ]  # intent here is to skip '[]' and missing KvPs
-                else None,
+                rel_path,
+                ignore_permission_error=True,
             )
-        )
-        if pkg_other_texts is not None:
-            pkg_info["other_texts"] = cast(list[str], pkg_other_texts)
+            if abs_path is None or text is None:
+                continue
+            other_files.append(str(rel_path))
+            other_texts.append(text)
+        pkg_info["other_files"] = other_files
+        if other_texts:
+            pkg_info["other_texts"] = other_texts
 
     if _filter_strings:
         _filter_code_page: str = str(
@@ -1187,6 +1207,7 @@ def _contained_pkg_file(
     rel_path: PackagePath,
     *,
     trusted_install_root: Union[Path, None] = None,
+    ignore_permission_error: bool = True,
 ) -> Union[Path, None]:
     """Return a file's resolved path only if it stays inside the trusted root.
 
@@ -1194,7 +1215,8 @@ def _contained_pkg_file(
     strictly, so it must exist and symlinks are followed before containment is
     checked. A candidate whose resolved path is outside the root, is the root
     itself, or is not a regular file returns `None`. Lookup and path
-    resolution errors also fail closed.
+    resolution errors also fail closed, except that `PermissionError` is
+    propagated when `ignore_permission_error` is `False`.
 
     `rel_path` is assumed to come from the distribution's file inventory;
     this function checks containment, not whether the inventory is authentic.
@@ -1291,6 +1313,10 @@ def _contained_pkg_file(
         if candidate == root or not candidate.is_file():
             return None
         return candidate
+    except PermissionError:
+        if ignore_permission_error:
+            return None
+        raise
     except (OSError, RuntimeError, ValueError):
         return None
 
