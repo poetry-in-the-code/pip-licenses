@@ -569,7 +569,7 @@ def _add_format_arguments_to_parser(
             help="R|dump as set format style\n"
             '"plain", "plain-vertical" "markdown", "rst", \n'
             '"confluence", "html", "json", \n'
-            '"json-license-finder",  "csv"\n',
+            '"json-license-finder",  "csv", "csv-sheet"\n',
         )
 
         format_toggle_authors = format_group.add_mutually_exclusive_group()

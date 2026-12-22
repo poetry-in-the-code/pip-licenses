@@ -70,6 +70,7 @@ from ..sorting import (
 
 # See https://docs.python.org/3/reference/simple_stmts.html#the-import-statement
 from ._csv import CSVPrettyTable
+from ._sheet import CSVSheetPrettyTable
 from ._html_helpers import unescape_ul_li
 
 # See https://docs.python.org/3/reference/simple_stmts.html#the-import-statement
