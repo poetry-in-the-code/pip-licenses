@@ -285,9 +285,11 @@ def sanitize_rest_table_cell(value: Input) -> str:
     '``None``'
     >>> sanitize_rest_table_cell([])
     ''
+    >>> sanitize_rest_table_cell("")
+    ''
     """
     return ", ".join(
-        f"``{_encode_rest_literal(text)}``" for text in _values(value)
+        f"``{_encode_rest_literal(text)}``" for text in _values(value) if text
     )
 
 
@@ -309,7 +311,7 @@ def _encode_markdown_code_span(text: str) -> str:
     >>> _encode_markdown_code_span(" starts and ends ")
     '`  starts and ends  `'
     >>> _encode_markdown_code_span("")
-    '``'
+    ''
     """
     content = (
         text.replace("|", r"\|")
@@ -336,7 +338,7 @@ def _encode_markdown_code_span(text: str) -> str:
     if content.startswith(("`", " ")) or content.endswith(("`", " ")):
         content = f" {content} "
 
-    return f"{fence}{content}{fence}"
+    return f"{fence}{content}{fence}" if content else ""
 
 
 def sanitize_markdown_table_cell(value: Input) -> str:
@@ -361,9 +363,11 @@ def sanitize_markdown_table_cell(value: Input) -> str:
     '`None`'
     >>> sanitize_markdown_table_cell([])
     ''
+    >>> sanitize_markdown_table_cell("")
+    ''
     """
     return ", ".join(
-        _encode_markdown_code_span(text) for text in _values(value)
+        _encode_markdown_code_span(text) for text in _values(value) if text
     )
 
 
@@ -408,10 +412,13 @@ def sanitize_confluence_table_cell(value: Input) -> str:
     '<code>None</code>'
     >>> sanitize_confluence_table_cell([])
     ''
+    >>> sanitize_confluence_table_cell("")
+    ''
     """
     return ", ".join(
         f"<code>{_encode_confluence_text(text)}</code>"
         for text in _values(value)
+        if text
     )
 
 
