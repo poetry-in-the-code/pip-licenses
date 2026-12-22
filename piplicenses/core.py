@@ -426,6 +426,18 @@ METADATA_KEYS: dict[
 }
 
 
+def _read_readable_file_text(abs_path: Path) -> str:
+    """Verify readability via :func:`os.access` and read UTF-8 text."""
+    if not os.access(abs_path, os.R_OK):
+        raise PermissionError(
+            errno.EACCES, os.strerror(errno.EACCES), str(abs_path)
+        )
+    with open(
+        abs_path, encoding="utf-8", errors="backslashreplace"
+    ) as file_handle:
+        return file_handle.read()
+
+
 def _read_contained_file_text(
     pkg: Distribution,
     rel_path: PackagePath,
@@ -449,17 +461,8 @@ def _read_contained_file_text(
     )
     if abs_path is None:
         return (None, None)
-    if not os.access(abs_path, os.R_OK):
-        if ignore_permission_error:
-            return (None, None)
-        raise PermissionError(
-            errno.EACCES, os.strerror(errno.EACCES), str(abs_path)
-        )
     try:
-        with open(
-            abs_path, encoding="utf-8", errors="backslashreplace"
-        ) as file_handle:
-            return (abs_path, file_handle.read())
+        return (abs_path, _read_readable_file_text(abs_path))
     except PermissionError:
         if ignore_permission_error:
             return (None, None)
