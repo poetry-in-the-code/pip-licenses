@@ -82,6 +82,8 @@ class _RowCounter(HTMLParser):
 
 
 class DistributionPEP508ChaosTests(unittest.TestCase):
+    """Tests of basic hardening of how non-pep508 names are handled."""
+
     def test_json_and_csv_round_trip_cell_delimiters_and_newlines(
         self,
     ) -> None:

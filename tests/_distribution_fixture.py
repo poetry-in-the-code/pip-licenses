@@ -15,6 +15,8 @@ from . import unittest
 
 @dataclass(frozen=True)
 class PackageSpec:
+    """trivial test fixture for package metadata mocking in tests."""
+
     name: str = "sample"
     version: str = "1.0"
     author: str = "Fixture Author"
@@ -31,14 +33,18 @@ class PackageSpec:
 
 
 def _single_line(value: str, field: str) -> str:
+    """helper to test if value is on a single line or raise if not."""
     if not value or "\r" in value or "\n" in value:
         raise ValueError(f"{field} must be a non-empty, single-line value")
     return value
 
 
 def _safe_license_path(value: str) -> PurePosixPath:
-    # RECORD and license-file paths use POSIX separators. Reject Windows
-    # separators too, so the same fixture behaves consistently across OSes.
+    """Test fixture helper function.
+
+    RECORD and license-file paths use POSIX separators. Reject Windows
+    separators too, so the same fixture behaves consistently across OSes.
+    """
     if "\\" in value:
         raise ValueError(f"Use POSIX separators in license path: {value!r}")
     path = PurePosixPath(value)
@@ -52,6 +58,7 @@ def _safe_license_path(value: str) -> PurePosixPath:
 
 
 def _metadata_text(spec: PackageSpec) -> str:
+    """trivial test fixture transformer for mocking in tests."""
     name = _single_line(spec.name, "name")
     version = _single_line(spec.version, "version")
 
@@ -78,7 +85,7 @@ def _metadata_text(spec: PackageSpec) -> str:
 
 
 def _dist_info_name(spec: PackageSpec) -> str:
-    # Keep the generated directory name a single, predictable path component.
+    """Helps keep the generated directory name a single, predictable path component."""
     name = _single_line(spec.name, "name")
     version = _single_line(spec.version, "version")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
@@ -146,6 +153,8 @@ def create_distribution_fixture(
 
 
 class DistributionFixtureTestCase(unittest.TestCase):
+    """Genralized package distribution fixture based `unittest.TestCase` template."""
+
     package_spec = PackageSpec()
 
     def setUp(self) -> None:
@@ -163,6 +172,8 @@ class DistributionFixtureTestCase(unittest.TestCase):
 
 
 class BasicDistributionTests(DistributionFixtureTestCase):
+    """Specialized package distribution fixture based `unittest.TestCase`."""
+
     package_spec = PackageSpec(
         name="sample",
         version="1.0",
@@ -194,6 +205,8 @@ class BasicDistributionTests(DistributionFixtureTestCase):
 
 
 class MalformedRecordTests(DistributionFixtureTestCase):
+    """Chaos (malformed) package distribution fixture based `unittest.TestCase`."""
+
     package_spec = PackageSpec(
         raw_record="not,a,normal,record\n",
     )
