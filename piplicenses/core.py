@@ -559,7 +559,7 @@ def _get_pkg_info(
     pkg_name: str = pkg.metadata["name"]
     normal_pkg_name = normalize_pkg_name(pkg_name)
     # fail closed
-    if not normal_pkg_name:
+    if not normal_pkg_name:  # pragma: no cover
         raise TypeError("[CWE-573] pkg must be a valid!") from None
     normal_pkg_version = normalize_version(pkg.version)
     legacy_info = fallback_license_retrieval(pkg)
@@ -835,91 +835,105 @@ def _pkg_trusted_root(
     E.g.,
         An explicit root takes precedence over distribution metadata:
 
+        >>> from importlib.metadata import Distribution
         >>> from pathlib import Path
         >>> from tempfile import TemporaryDirectory
-        >>> from importlib.metadata import Distribution
         >>> with TemporaryDirectory() as tmp:
         ...     root = Path(tmp)
         ...     _pkg_trusted_root(Distribution.at("pluggy"), root) == root.resolve()
         True
         >>>
 
-        A filesystem `.dist-info` path infers its parent as the root:
+        Existing .dist-info and .egg-info directories infer their parent:
 
-        >>> _pkg_trusted_root(Distribution.at("pluggy"))
         >>> with TemporaryDirectory() as tmp:
         ...     root = Path(tmp)
         ...     info = root / "example-1.0.dist-info"
         ...     info.mkdir()
-        ...     _pkg_trusted_root(Distribution.at("example-1.0")) == root.resolve()
+        ...     _pkg_trusted_root(Distribution.at(info)) == root.resolve()
         True
-        >>>
-
-        A filesystem `.egg-info` path also infers its parent:
-
         >>> with TemporaryDirectory() as tmp:
         ...     root = Path(tmp)
         ...     info = root / "example.egg-info"
         ...     info.mkdir()
-        ...     _pkg_trusted_root(SimpleNamespace(_path=info)) == root.resolve()
+        ...     _pkg_trusted_root(Distribution.at(info)) == root.resolve()
         True
         >>>
 
-        Missing or unusable metadata paths fail closed:
+        Missing metadata directories and non-Distribution inputs fail closed:
 
-        >>> _pkg_trusted_root(SimpleNamespace()) is None
-        True
+        >>> from types import SimpleNamespace
         >>> with TemporaryDirectory() as tmp:
         ...     missing = Path(tmp) / "missing.dist-info"
-        ...     _pkg_trusted_root(SimpleNamespace(_path=missing)) is None
+        ...     _pkg_trusted_root(Distribution.at(missing)) is None
         True
-        >>> with TemporaryDirectory() as tmp:
-        ...     missing = Path(tmp) / "missing"
-        ...     _pkg_trusted_root(SimpleNamespace(), missing) is None
+        >>> _pkg_trusted_root(None) is None
+        True
+        >>> _pkg_trusted_root(object()) is None
+        True
+        >>> _pkg_trusted_root(SimpleNamespace(_path=Path("example.dist-info"))) is None
         True
         >>>
 
-        A non-metadata path uses the located candidate only when the base
-        directory is on `sys.path` and passes the containment check:
+        A Distribution subclass can exercise the non-metadata path branch:
 
         >>> import sys
+        >>> class _StubDistribution(Distribution):
+        ...     def __init__(self, metadata_path, base, candidate, name):
+        ...         self._path = Path(metadata_path)
+        ...         self._base = Path(base)
+        ...         self._candidate = Path(candidate)
+        ...         self._name = name
+        ...     @property
+        ...     def metadata(self):
+        ...         return {"name": self._name}
+        ...     def locate_file(self, path):
+        ...         return self._base if str(path) == "" else self._candidate
+        ...     def read_text(self, filename):
+        ...         return None
+        >>>
+
+        When both located paths are the same existing directory on sys.path,
+        the candidate passes the containment check:
+
         >>> with TemporaryDirectory() as tmp:
-        ...     root = Path(tmp)
-        ...     pkg = SimpleNamespace(
-        ...         _path=root / "pip_licenses.py",
-        ...         metadata={"name": "pip-licenses"},
-        ...         locate_file=lambda _: root,
-        ...     )
+        ...     root = Path(tmp).resolve()
+        ...     pkg = _StubDistribution(root / "module.py", root, root, "pip-licenses")
         ...     sys.path.insert(0, str(root))
         ...     try:
-        ...         _pkg_trusted_root(pkg) == root.resolve()
+        ...         _pkg_trusted_root(pkg) == root
         ...     finally:
         ...         sys.path.remove(str(root))
         True
+        >>>
+
+        A base directory not present on sys.path fails closed:
+
         >>> with TemporaryDirectory() as tmp:
-        ...     root = Path(tmp)
-        ...     pkg = SimpleNamespace(
-        ...         _path=root / "pip_licenses.py",
-        ...         metadata={"name": "pip-licenses"},
-        ...         locate_file=lambda _: root,
-        ...     )
+        ...     root = Path(tmp).resolve()
+        ...     pkg = _StubDistribution(root / "module.py", root, root, "pip-licenses")
         ...     _pkg_trusted_root(pkg) is None
         True
         >>>
 
-        A whitespace-only, non-PEP-508 name normalizes to an invalid but non-empty string,
-        so no root is inferred:
+        A candidate in a separate directory fails the containment check:
 
-        >>> from pathlib import Path
-        >>> from types import SimpleNamespace
-        >>> pkg = SimpleNamespace(
-        ...     _path=Path("metadata"),
-        ...     metadata={"name": "   "},
-        ... )
-        >>> normalize_pkg_name(pkg.metadata["name"]) != ""
+        >>> with TemporaryDirectory() as tmp:
+        ...     base = Path(tmp).resolve()
+        ...     candidate = base.parent / (base.name + "-other")
+        ...     candidate.mkdir()
+        ...     pkg = _StubDistribution(base / "module.py", base, candidate, "pip-licenses")
+        ...     sys.path.insert(0, str(base))
+        ...     try:
+        ...         _pkg_trusted_root(pkg) is None
+        ...     finally:
+        ...         sys.path.remove(str(base))
         True
-        >>> normalize_pkg_name(pkg.metadata["name"]) != pkg.metadata["name"].lower()
-        True
+        >>> candidate.rmdir()
+
+        An unusable package name does not produce a root:
+
+        >>> pkg = _StubDistribution(Path("module.py"), Path("."), Path("."), "   ")
         >>> _pkg_trusted_root(pkg) is None
         True
         >>>
@@ -943,8 +957,8 @@ def _pkg_trusted_root(
             _norm_pkg_package_dir_name = normalize_pkg_name(
                 pkg.metadata["name"]
             )
-            if not _norm_pkg_package_dir_name:
-                return None  # fail closed if falsey (mitigates a CWE-22)
+            if not _norm_pkg_package_dir_name:  # pragma: no cover
+                return None  # must fail closed if falsey (mitigates a CWE-22)
             _candidate_sys_path = str(pkg.locate_file(""))
             _candidate_root = Path(
                 pkg.locate_file(_norm_pkg_package_dir_name).resolve(

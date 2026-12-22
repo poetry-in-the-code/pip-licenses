@@ -2859,7 +2859,6 @@ def test_normalize_pkg_name_with_chaos_matching() -> None:
 
 def test_normalize_pkg_name_chaos() -> None:
     """Additional testing for PEP-508 case-change rejects."""
-    expected_normalized_name = ""
     assert normalize_pkg_name("İ") == "i"  # PEP-508 says ASCII only
     assert "_NON_PEP_508" in normalize_pkg_name(" ")  # trivial just space
     assert "_NON_PEP_508" in normalize_pkg_name("ı")  # noqa: RUF001 -- PEP-508
