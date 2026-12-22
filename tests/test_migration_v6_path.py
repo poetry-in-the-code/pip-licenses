@@ -294,6 +294,98 @@ class TestDeprecationWarnings(unittest.TestCase):
 @unittest.skipIf(
     CLASS_IMPORT_ERROR is not None, "Required piplicenses APIs not importable"
 )
+class TestFocusedJson(unittest.TestCase):
+    """Check that filtered JSON includes all license texts without paths."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        site_packages = Path(directory.name) / "site-packages"
+        self.distributions = {
+            "pip-licenses-test-single": {"LICENSE": "Single package license"},
+            "pip-licenses-test-multiple": {
+                # Discovery matches prefixes. Neither name may match both files.
+                "LICENSE-MIT": "Multiple package MIT license",
+                "LICENSE-BSD": "Multiple package BSD license",
+            },
+        }
+        for name, licenses in self.distributions.items():
+            dist_name = name.replace("-", "_")
+            dist_info = site_packages / f"{dist_name}-1.0.dist-info"
+            license_dir = dist_info / "licenses"
+            license_dir.mkdir(parents=True)
+            metadata = [
+                "Metadata-Version: 2.4",
+                f"Name: {name}",
+                "Version: 1.0",
+            ]
+            record = [
+                f"{dist_info.name}/METADATA,,",
+                f"{dist_info.name}/RECORD,,",
+            ]
+            for filename, license_text in licenses.items():
+                (license_dir / filename).write_text(
+                    license_text, encoding="utf-8"
+                )
+                metadata.append(f"License-File: {filename}")
+                record.append(f"{dist_info.name}/licenses/{filename},,")
+            (dist_info / "METADATA").write_text(
+                "\n".join(metadata) + "\n\n", encoding="utf-8"
+            )
+            (dist_info / "RECORD").write_text(
+                "\n".join(record) + "\n", encoding="utf-8"
+            )
+
+        sys.path.insert(0, str(site_packages))
+        self.addCleanup(sys.path.remove, str(site_packages))
+
+    def test_focused_json_includes_every_license_text(self) -> None:
+        # Both distributions are discoverable during each filtered query.
+        for name, licenses in self.distributions.items():
+            with self.subTest(package=name):
+                conf = _parse_to_conf(
+                    [
+                        "--format=json",
+                        "--with-license-files",
+                        "--without-license-paths",
+                        "--packages",
+                        name,
+                    ]
+                )
+                rows = json.loads(create_output_string(conf))
+                self.assertEqual(
+                    len(rows), 1, f"Expected one row for {name!r}: {rows!r}"
+                )
+                row = rows[0]
+                self.assertEqual(
+                    row.get("Name"), name, f"Wrong row for {name!r}: {row!r}"
+                )
+                self.assertIn(
+                    "LicenseTexts",
+                    row,
+                    f"Missing LicenseTexts for {name!r}: {row!r}",
+                )
+                license_texts = row["LicenseTexts"]
+                self.assertIsInstance(
+                    license_texts,
+                    list,
+                    f"Expected list for {name!r}, got {license_texts!r}",
+                )
+                self.assertCountEqual(
+                    license_texts,
+                    licenses.values(),
+                    f"Unexpected LicenseTexts for {name!r}: {license_texts!r}",
+                )
+                self.assertNotIn(
+                    "LicenseFiles",
+                    row,
+                    f"Unexpected LicenseFiles for {name!r}: {row!r}",
+                )
+
+
+@unittest.skipIf(
+    CLASS_IMPORT_ERROR is not None, "Required piplicenses APIs not importable"
+)
 class TestEndToEndSmoke(unittest.TestCase):
     def test_create_output_string_json_and_plain_does_not_crash(self) -> None:
         # Basic smoke test invoking output generation for a simple combination
