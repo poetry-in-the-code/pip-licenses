@@ -36,6 +36,7 @@ To be documented.
 import sys
 from collections.abc import (
     Callable,
+    Iterable,
     Iterator,
 )  # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
 
@@ -70,7 +71,7 @@ from . import (
     TYPE_CHECKING,  # noqa: F401 -- Re-export as part of our internal typing API
     Path,  # from pathlib import Path
     __pkgname__,
-    __version__,  # noqa: F401 -- Re-export as part of data API
+    __version__,  # Re-export as part of data API (also used below)
     deduplicate_and_normalize,
     normalize_pkg_name,
     normalize_pkg_name_and_version,
@@ -435,10 +436,17 @@ def _get_pkg_included_file(
 
     [GHI-401] The file is decoded as utf-8 atm. See-also GHI #401
     """
+    return _read_pkg_included_file(
+        pkg, _filter_pkg_included_paths(pkg, file_names_rgx)
+    )
+
+
+def _read_pkg_included_file(
+    pkg: Distribution, matched_rel_paths: Iterable[PackagePath]
+) -> tuple[Union[str, None], str]:
+    """Read the first available file among the matching package paths."""
     included_file = None
     included_text = LICENSE_UNKNOWN
-    matched_rel_paths = _filter_pkg_included_paths(pkg, file_names_rgx)
-
     for rel_path in matched_rel_paths:
         ## was abs_path = Path(str(pkg.locate_file(rel_path)))
         abs_path = _contained_pkg_file(
@@ -547,6 +555,7 @@ def _get_pkg_info(
             _config.with_license_file if _conf_is_truthy else False,  # type: ignore[union-attr]
         ),  # type: ignore[union-attr]
     )
+    _with_legacy_files: bool = _with_license_files  # TODO: GHI-407
     _with_other_files: bool = kwargs.get(
         "with_other_files",
         _config.with_other_files if _conf_is_truthy else False,  # type: ignore[union-attr]
@@ -558,6 +567,9 @@ def _get_pkg_info(
 
     pkg_name: str = pkg.metadata["name"]
     normal_pkg_name = normalize_pkg_name(pkg_name)
+    # fail closed
+    if not normal_pkg_name:  # pragma: no cover
+        raise TypeError("[CWE-573] pkg must be a valid!") from None
     normal_pkg_version = normalize_version(pkg.version)
     legacy_info = fallback_license_retrieval(pkg)
     pkg_info: dict[
@@ -591,9 +603,45 @@ def _get_pkg_info(
                 break
         pkg_info[field_name] = value  # type: ignore[assignment]
 
-    if _with_license_files:  # conditional for < v6+
+    fallback_files: list[tuple[PackagePath, Path]] = []
+    if (
+        _with_license_files
+        and not pkg_info["license_files"]
+        and ("6.0." in __version__ or _with_legacy_files)
+    ):
+        # GHI-469 -- no `License-File` is declared in the metadata, so fall
+        # back to searching the files shipped in `.dist-info` (including
+        # `licenses/`), like versions before v6.0 did. Files elsewhere in the
+        # package (vendored licenses, `license.py`) are not considered.
+        # Legacy compatibility only: after v6.1 this is meant to depend on
+        # `--with-legacy-files` alone, see GHI-407.
+        for rel_path in sorted(
+            _filter_pkg_included_paths(pkg, LEGACY_LICENSE_BY_FILE_PATTERN),
+            key=lambda rel_path: rel_path.as_posix(),
+        ):
+            if (
+                len(rel_path.parts) < 2
+                or not rel_path.parts[0].endswith(".dist-info")
+                or ".." in rel_path.parts
+            ):
+                continue
+            # Same containment check as the other readers (GHSA-v5g4-rj82-j6hf)
+            abs_path = _contained_pkg_file(pkg, rel_path)
+            if abs_path is not None:
+                fallback_files.append((rel_path, abs_path))
+        pkg_info["license_files"] = [
+            "/".join(rel_path.parts[1:]) for rel_path, _ in fallback_files
+        ]
+
+    if fallback_files:
+        # Read each text from the resolved file that passed the check.
+        pkg_info["license_texts"] = [
+            abs_path.read_text(encoding="utf-8", errors="backslashreplace")
+            for _, abs_path in fallback_files
+        ]
+    elif _with_license_files:  # conditional for < v6+
         pkg_texts: Union[list[Union[str, None]], None] = (
-            _get_pkg_license_texts_from_disk(
+            _get_declared_license_texts(
                 pkg,
                 # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
                 # mypy demands this be a list[Union[str, None]] but
@@ -760,8 +808,46 @@ def _filter_pkg_included_paths(
     """
     Attempt to find the set of package's matching files included on-disk.
     """
-    pkg_files = pkg.files or ()
-    pattern: re.Pattern = re.compile(file_names_rgx)
+
+    def _guard_cwe_248_runtime_type_injection(
+        _raw_pkg: Distribution,
+    ) -> set[PackagePath]:
+        """A crazy guard for crazy inputs.
+
+        Amazingly Python Packages can provide their own
+        Distribution classes and such a class can be crafted so
+        that the files can not even be parsed correctly (e.g. by
+        violating the LSP in a subclass just because it can cause
+        a CWE-248 in another part to via a TypeError) so we need
+        to check carefully here. So we handle the CWE-248 here.
+
+        This must fail closed, and assume no files pass this
+        filter until proven otherwise.
+
+        See-also `DistributionCoreChaosTests.test_malformed_record_does_not_break_metadata_discovery`.
+
+        Not part of the public API.
+        """
+        _tainted_pkg_files: set[PackagePath] = set()
+        if isinstance(_raw_pkg, Distribution):
+            try:
+                _raw_pkg_files = _raw_pkg.files if _raw_pkg else None
+                _tainted_pkg_files = set(
+                    _raw_pkg_files or (),
+                )
+            except TypeError as _cwe_248_cause:
+                # TODO: might eventually want a trace diagnostic here once logging is all wired-up...
+                _tainted_pkg_files = (
+                    set()
+                )  # don't even risk a CWE-20 just filter it ALL out!
+        return _tainted_pkg_files
+
+    # now we can trust the type again
+    pkg_files = _guard_cwe_248_runtime_type_injection(pkg) or set()
+    # TODO: DRY this falsey regex thing up eventually
+    pattern: re.Pattern = re.compile(
+        file_names_rgx or r"(?!)"
+    )  # read as "... or falsey re.pattern"
     matched_rel_paths = {
         file for file in pkg_files if pattern.match(file.name)
     }
@@ -794,78 +880,116 @@ def _pkg_trusted_root(
     E.g.,
         An explicit root takes precedence over distribution metadata:
 
+        >>> from importlib.metadata import Distribution
         >>> from pathlib import Path
         >>> from tempfile import TemporaryDirectory
-        >>> from types import SimpleNamespace
         >>> with TemporaryDirectory() as tmp:
         ...     root = Path(tmp)
-        ...     _pkg_trusted_root(SimpleNamespace(), root) == root.resolve()
+        ...     _pkg_trusted_root(Distribution.at("pluggy"), root) == root.resolve()
         True
         >>>
 
-        A filesystem `.dist-info` path infers its parent as the root:
+        Existing .dist-info and .egg-info directories infer their parent:
 
         >>> with TemporaryDirectory() as tmp:
         ...     root = Path(tmp)
         ...     info = root / "example-1.0.dist-info"
         ...     info.mkdir()
-        ...     _pkg_trusted_root(SimpleNamespace(_path=info)) == root.resolve()
+        ...     _pkg_trusted_root(Distribution.at(info)) == root.resolve()
         True
-        >>>
-
-        A filesystem `.egg-info` path also infers its parent:
-
         >>> with TemporaryDirectory() as tmp:
         ...     root = Path(tmp)
         ...     info = root / "example.egg-info"
         ...     info.mkdir()
-        ...     _pkg_trusted_root(SimpleNamespace(_path=info)) == root.resolve()
+        ...     _pkg_trusted_root(Distribution.at(info)) == root.resolve()
         True
         >>>
 
-        Missing or unusable metadata paths fail closed:
+        Missing metadata directories and non-Distribution inputs fail closed:
 
-        >>> _pkg_trusted_root(SimpleNamespace()) is None
-        True
+        >>> from types import SimpleNamespace
         >>> with TemporaryDirectory() as tmp:
         ...     missing = Path(tmp) / "missing.dist-info"
-        ...     _pkg_trusted_root(SimpleNamespace(_path=missing)) is None
+        ...     _pkg_trusted_root(Distribution.at(missing)) is None
         True
-        >>> with TemporaryDirectory() as tmp:
-        ...     missing = Path(tmp) / "missing"
-        ...     _pkg_trusted_root(SimpleNamespace(), missing) is None
+        >>> _pkg_trusted_root(None) is None
+        True
+        >>> _pkg_trusted_root(object()) is None
+        True
+        >>> _pkg_trusted_root(SimpleNamespace(_path=Path("example.dist-info"))) is None
         True
         >>>
 
-        A non-metadata path uses the located candidate only when the base
-        directory is on `sys.path` and passes the containment check:
+        A Distribution subclass can exercise the non-metadata path branch:
 
         >>> import sys
+        >>> class _StubDistribution(Distribution):
+        ...     def __init__(self, metadata_path, base, candidate, name):
+        ...         self._path = Path(metadata_path)
+        ...         self._base = Path(base)
+        ...         self._candidate = Path(candidate)
+        ...         self._name = name
+        ...     @property
+        ...     def metadata(self):
+        ...         return {"name": self._name}
+        ...     def locate_file(self, path):
+        ...         return self._base if str(path) == "" else self._candidate
+        ...     def read_text(self, filename):
+        ...         return None
+        >>>
+
+        When both located paths are the same existing directory on sys.path,
+        the candidate passes the containment check:
+
         >>> with TemporaryDirectory() as tmp:
-        ...     root = Path(tmp)
-        ...     pkg = SimpleNamespace(
-        ...         _path=root / "pip_licenses.py",
-        ...         metadata={"name": "pip-licenses"},
-        ...         locate_file=lambda _: root,
-        ...     )
+        ...     root = Path(tmp).resolve()
+        ...     pkg = _StubDistribution(root / "module.py", root, root, "pip-licenses")
         ...     sys.path.insert(0, str(root))
         ...     try:
-        ...         _pkg_trusted_root(pkg) == root.resolve()
+        ...         _pkg_trusted_root(pkg) == root
         ...     finally:
         ...         sys.path.remove(str(root))
         True
+        >>>
+
+        A base directory not present on sys.path fails closed:
+
         >>> with TemporaryDirectory() as tmp:
-        ...     root = Path(tmp)
-        ...     pkg = SimpleNamespace(
-        ...         _path=root / "pip_licenses.py",
-        ...         metadata={"name": "pip-licenses"},
-        ...         locate_file=lambda _: root,
-        ...     )
+        ...     root = Path(tmp).resolve()
+        ...     pkg = _StubDistribution(root / "module.py", root, root, "pip-licenses")
         ...     _pkg_trusted_root(pkg) is None
         True
         >>>
 
+        A candidate in a separate directory fails the containment check:
+
+        >>> with TemporaryDirectory() as tmp:
+        ...     base = Path(tmp).resolve()
+        ...     candidate = base.parent / (base.name + "-other")
+        ...     candidate.mkdir()
+        ...     pkg = _StubDistribution(base / "module.py", base, candidate, "pip-licenses")
+        ...     sys.path.insert(0, str(base))
+        ...     try:
+        ...         _pkg_trusted_root(pkg) is None
+        ...     finally:
+        ...         sys.path.remove(str(base))
+        True
+        >>> candidate.rmdir()
+
+        An unusable package name does not produce a root:
+
+        >>> pkg = _StubDistribution(Path("module.py"), Path("."), Path("."), "   ")
+        >>> _pkg_trusted_root(pkg) is None
+        True
+        >>>
+
     """
+    if not pkg or not (
+        issubclass(type(pkg), (Distribution))
+        or isinstance(pkg, (Distribution))
+    ):
+        # safety check (no trust without a package)
+        return None  # fail closed
     try:
         if trusted_install_root is not None:
             return Path(trusted_install_root).resolve(strict=True)
@@ -878,6 +1002,8 @@ def _pkg_trusted_root(
             _norm_pkg_package_dir_name = normalize_pkg_name(
                 pkg.metadata["name"]
             )
+            if not _norm_pkg_package_dir_name:  # pragma: no cover
+                return None  # must fail closed if falsey (mitigates a CWE-22)
             _candidate_sys_path = str(pkg.locate_file(""))
             _candidate_root = Path(
                 pkg.locate_file(_norm_pkg_package_dir_name).resolve(
@@ -1044,12 +1170,14 @@ def _contained_pkg_file(
         >>> from pathlib import Path
         >>> from tempfile import TemporaryDirectory
         >>> from types import SimpleNamespace
-        >>> class _DemoDistribution:
+        >>> class _DemoDistribution(Distribution):
         ...     def __init__(self, metadata_path, paths):
         ...         self._path = metadata_path
         ...         self.paths = paths
         ...     def locate_file(self, rel_path):
         ...         return self.paths[str(rel_path)]
+        ...     def read_text(self, filename):
+        ...         return None
         >>>
         >>> with TemporaryDirectory() as tmp:
         ...     base = Path(tmp)
@@ -1140,6 +1268,48 @@ def _filter_pkg_included_files(
         included_files_set.add(included_file)
 
     return included_files_set
+
+
+def _get_declared_license_texts(
+    pkg: Distribution, filelist: Union[list[Union[str, None]], None]
+) -> Union[list[Union[str, None]], None]:
+    """Keep the package info list interface. Output handles sorting."""
+    if not filelist:
+        return None
+    return [text for _, text in _find_declared_license_files(pkg, filelist)]
+
+
+def _find_declared_license_files(
+    pkg: Distribution, filelist: list[Union[str, None]]
+) -> set[tuple[str, str]]:
+    """Search licenses/ then the .dist-info root for each declaration.
+
+    Keep the first match per declaration, including its path so distinct
+    files with the same text remain distinct.
+    """
+    paths = {
+        "/".join(path.parts[1:]): path
+        for path in pkg.files or ()
+        if len(path.parts) >= 2 and path.parts[0].endswith(".dist-info")
+    }
+    has_licenses_dir = any(key.startswith("licenses/") for key in paths)
+    matches: set[tuple[str, str]] = set()
+    for name in filelist:
+        if not name:
+            continue
+        if not has_licenses_dir and name not in paths:
+            # Retain the legacy lookup outside the metadata directory.
+            filename, text = _get_pkg_included_file(pkg, name)
+        else:
+            candidates = (
+                paths[key]
+                for key in (f"licenses/{name}", name)
+                if key in paths
+            )
+            filename, text = _read_pkg_included_file(pkg, candidates)
+        if filename:
+            matches.add((filename, text))
+    return matches
 
 
 def _get_pkg_license_texts_from_disk(

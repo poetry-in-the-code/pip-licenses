@@ -268,10 +268,11 @@ def _parse_serialized(value: str) -> set[str]:
 
     - If LEGACY_TOKEN is present, split on unescaped LEGACY_TOKEN using
       _split_legacy_tokens, strip each token, and discard empty tokens.
-      (This matches the original behavior where empty fields are discarded
-      when the overall value contains LEGACY_TOKEN.)
+      This matches the original behavior where empty fields are discarded
+      when the overall value contains LEGACY_TOKEN. Then return the unordered
+      set of each of the remaining unique tokens (e.g., inherent de-duplicating).
 
-    - If LEGACY_TOKEN is not present, return a single-element list with the
+    - If LEGACY_TOKEN is not present, return a single-element set with the
       stripped string (even if empty).
 
     Examples:
@@ -449,6 +450,24 @@ def _serialize_to_semi_str(value: Iterable[str]) -> str:
     >>>
 
     >>> _serialize_to_semi_str({" leading"}) == 'leading'
+    True
+    >>>
+
+    >>> _serialize_to_semi_str({"trailing "}) == 'trailing'
+    True
+    >>>
+
+    >>> for complex_case, expected_form in [
+    ...     (" leading then trailing ", 'leading then trailing'),
+    ...     (" 'leading then trailing (quoted)' ", "'leading then trailing (quoted)'"),
+    ...     (" unquoted 'leading then trailing' ", "unquoted 'leading then trailing'"),
+    ...     ("' 'leading then trailing' ", "' 'leading then trailing'"),
+    ... ]:
+    ...     _serialize_to_semi_str({complex_case}) == expected_form
+    ...
+    True
+    True
+    True
     True
     >>>
 

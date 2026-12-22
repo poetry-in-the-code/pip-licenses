@@ -28,12 +28,16 @@
 
 This module tests the internal output components and their helpers.
 
-1. Test the field helpers of create_licenses_table (output.tables).
-2. Test the column order of create_summary_table (output.tables).
+1. Tests the field helpers of create_licenses_table (output.tables).
+2. Tests the column order of create_summary_table (output.tables).
+3. Tests some (possibly output reaching?) chaos resilience (output._sanitize). (WIP)
 
 """
 
 from . import unittest
+from ._test_distribution_core_chaos import (
+    DistributionCoreChaosTests,  # noqa: F401 -- Import as part of test API
+)
 
 # MARK: Test Classes
 from ._test_output_tables import (
