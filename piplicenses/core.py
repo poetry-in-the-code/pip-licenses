@@ -781,10 +781,11 @@ def _filter_pkg_included_paths(
         Not part of the public API.
         """
         _tainted_pkg_files: set[PackagePath] = set()
-        if isinstance(pkg, Distribution):
+        if isinstance(_raw_pkg, Distribution):
             try:
+                _raw_pkg_files = _raw_pkg.files if _raw_pkg else None
                 _tainted_pkg_files = set(
-                    _raw_pkg.files if (_raw_pkg and _raw_pkg.files) else set()
+                    _raw_pkg_files or (),
                 )
             except TypeError as _cwe_248_cause:
                 # TODO: might eventually want a trace diagnostic here once logging is all wired-up...
