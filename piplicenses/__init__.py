@@ -99,6 +99,21 @@ from .sorting import (
 )
 
 
+def _approximate_normal_pkg_name(non_pep_name: str) -> str:
+    """Lossy approximation of non-PEP-508 pkg names.
+
+    PEP-503 normalized.  May be removed after v6.1+
+    """
+    if not non_pep_name:  # pragma: no cover
+        raise ValueError("This is a CWE-248.")  # invalid name reached us
+    import unicodedata
+
+    normalized = unicodedata.normalize("NFKD", non_pep_name)
+    ascii_text = normalized.encode("ascii", "ignore").decode("ascii")
+    aprox_name = re.sub(r"[^A-Za-z0-9]+", "-", ascii_text).strip("-")
+    return PATTERN_DELIMITER.sub("-", aprox_name).lower().strip()
+
+
 def normalize_pkg_name(pkg_name: str) -> str:
     """Return normalized name according to PEP specification
 
@@ -111,10 +126,30 @@ def normalize_pkg_name(pkg_name: str) -> str:
 
     Returns:
         normalized package name
+
+    Raises:
+        ValueError: when name cannot be normalized in a useful way.
+        TypeError: when given abnormal junk input.
+
     """
     _match = PEP508_NAME_PATTERN.match(pkg_name) if pkg_name else None
     if not _match:
-        return ""  # e.g., a string, but still falsey
+        _fallback_stub = _approximate_normal_pkg_name(pkg_name or "")
+        if not _fallback_stub:
+            _last_resort_stem: str = f"{pkg_name!r}"  # can raise type errors
+            # should avoid both collisions and valid matches
+            return f"_NON_PEP_508_NAME_{hash(_last_resort_stem)}"
+        _match = PEP508_NAME_PATTERN.match(_fallback_stub) or None
+        # and re-check boundary state:
+        if not _match:  # pragma: no cover
+            # See [CWE-248](https://cwe.mitre.org/data/definitions/248.html)
+            # raise the alarm the caller may have a BUG (this is a boundary)
+            raise ValueError(
+                "[CWE-248] {pkg_name!r} could not be "
+                "normalized as PEP-508 compliant.",
+            )  # invalid name reached us
+    # matches should be reasonably ASCII alphanumeric here...
+    # caveat: non-falsey match, with fasley `name` group is same as empty match
     norm_pkg_name: str = _match.group("name") or ""
     return PATTERN_DELIMITER.sub("-", norm_pkg_name).lower().strip()
 

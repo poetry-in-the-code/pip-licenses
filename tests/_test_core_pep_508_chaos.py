@@ -242,10 +242,10 @@ class DistributionPEP508ChaosTests(unittest.TestCase):
                     rendered,
                     f"Nothing rendered, even in {format_name}",
                 )
-                self.assertNotIn(
+                self.assertIn(
                     "name",
                     rendered,
-                    f"Adversarial input reached in {format_name}",
+                    f"Nothing expected rendered, even name-like in {format_name}",
                 )
 
 

@@ -558,6 +558,9 @@ def _get_pkg_info(
 
     pkg_name: str = pkg.metadata["name"]
     normal_pkg_name = normalize_pkg_name(pkg_name)
+    # fail closed
+    if not normal_pkg_name:
+        raise TypeError("[CWE-573] pkg must be a valid!") from None
     normal_pkg_version = normalize_version(pkg.version)
     legacy_info = fallback_license_retrieval(pkg)
     pkg_info: dict[
@@ -834,20 +837,21 @@ def _pkg_trusted_root(
 
         >>> from pathlib import Path
         >>> from tempfile import TemporaryDirectory
-        >>> from types import SimpleNamespace
+        >>> from importlib.metadata import Distribution
         >>> with TemporaryDirectory() as tmp:
         ...     root = Path(tmp)
-        ...     _pkg_trusted_root(SimpleNamespace(), root) == root.resolve()
+        ...     _pkg_trusted_root(Distribution.at("pluggy"), root) == root.resolve()
         True
         >>>
 
         A filesystem `.dist-info` path infers its parent as the root:
 
+        >>> _pkg_trusted_root(Distribution.at("pluggy"))
         >>> with TemporaryDirectory() as tmp:
         ...     root = Path(tmp)
         ...     info = root / "example-1.0.dist-info"
         ...     info.mkdir()
-        ...     _pkg_trusted_root(SimpleNamespace(_path=info)) == root.resolve()
+        ...     _pkg_trusted_root(Distribution.at("example-1.0")) == root.resolve()
         True
         >>>
 
@@ -903,7 +907,7 @@ def _pkg_trusted_root(
         True
         >>>
 
-        A whitespace-only, non-PEP-508 name normalizes to an empty string,
+        A whitespace-only, non-PEP-508 name normalizes to an invalid but non-empty string,
         so no root is inferred:
 
         >>> from pathlib import Path
@@ -912,13 +916,21 @@ def _pkg_trusted_root(
         ...     _path=Path("metadata"),
         ...     metadata={"name": "   "},
         ... )
-        >>> normalize_pkg_name(pkg.metadata["name"]) == ""
+        >>> normalize_pkg_name(pkg.metadata["name"]) != ""
+        True
+        >>> normalize_pkg_name(pkg.metadata["name"]) != pkg.metadata["name"].lower()
         True
         >>> _pkg_trusted_root(pkg) is None
         True
         >>>
 
     """
+    if not pkg or not (
+        issubclass(type(pkg), (Distribution))
+        or isinstance(pkg, (Distribution))
+    ):
+        # safety check (no trust without a package)
+        return None  # fail closed
     try:
         if trusted_install_root is not None:
             return Path(trusted_install_root).resolve(strict=True)
@@ -1099,12 +1111,14 @@ def _contained_pkg_file(
         >>> from pathlib import Path
         >>> from tempfile import TemporaryDirectory
         >>> from types import SimpleNamespace
-        >>> class _DemoDistribution:
+        >>> class _DemoDistribution(Distribution):
         ...     def __init__(self, metadata_path, paths):
         ...         self._path = metadata_path
         ...         self.paths = paths
         ...     def locate_file(self, rel_path):
         ...         return self.paths[str(rel_path)]
+        ...     def read_text(self, filename):
+        ...         return None
         >>>
         >>> with TemporaryDirectory() as tmp:
         ...     base = Path(tmp)
