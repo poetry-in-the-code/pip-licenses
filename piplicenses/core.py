@@ -866,7 +866,7 @@ def _get_pkg_info(
             kwargs.get("with_license_file", False),
         )
     )
-    _with_legacy_files: bool = _with_license_files  # TODO: GHI-407
+    _with_legacy_files: bool = _with_license_files  # see GHI-407
     _with_other_files: bool = bool(
         _get_config_opt(kwargs, _config, "with_other_files", False)
     )
