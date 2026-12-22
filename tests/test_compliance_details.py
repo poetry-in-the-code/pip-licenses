@@ -35,6 +35,10 @@ This module tests the internal components related to compliance.
 from . import unittest
 
 # MARK: Test Classes
+from ._test_core_pep_508_basics import (
+    ApproximatePkgNameTests,  # noqa: F401 -- Import as part of test API
+    NormalizePkgNameTests,  # noqa: F401 -- Import as part of test API
+)
 from ._test_core_pep_508_chaos import (
     DistributionPEP508ChaosTests,  # noqa: F401 -- Import as part of test API
 )
