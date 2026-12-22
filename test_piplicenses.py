@@ -1,6 +1,7 @@
 # vim:fenc=utf-8 ff=unix ft=python ts=4 sw=4 sts=4 si et
 from __future__ import annotations
 
+import builtins
 import copy
 import email
 import json
@@ -11,9 +12,10 @@ import tempfile
 import unittest
 import venv
 import warnings
+from collections.abc import Callable
 from contextlib import redirect_stderr
 from enum import Enum, auto
-from importlib.metadata import Distribution
+from importlib.metadata import Distribution, PackagePath
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -1929,6 +1931,223 @@ class CoreHelperTestCase(unittest.TestCase):
 
         self.assertEqual(pkg_info["license_files"], ["LICENSE"])
         self.assertEqual(pkg_info["license_texts"], ["OWN"])
+
+    @staticmethod
+    def _deny_open_for(blocked_paths: set[Path]) -> Callable[..., object]:
+        real_open = builtins.open
+        resolved_blocked = {path.resolve() for path in blocked_paths}
+
+        def guarded_open(
+            file: Union[str, bytes, os.PathLike[str], os.PathLike[bytes], int],
+            *args: Any,
+            **kwargs: Any,
+        ) -> object:
+            try:
+                candidate = (
+                    None
+                    if isinstance(file, int)
+                    else Path(os.fsdecode(file)).resolve()
+                )
+            except (TypeError, OSError):
+                candidate = None
+            if candidate in resolved_blocked:
+                raise PermissionError(f"permission denied: {file!r}")
+            return real_open(file, *args, **kwargs)
+
+        return guarded_open
+
+    def test_license_file_fallback_skips_unreadable_and_keeps_alignment(
+        self,
+    ) -> None:
+        """GHI-526: unreadable fallback matches are skipped without misaligning outputs."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dist_info = Path(tmp_dir) / "perm-1.0.dist-info"
+            (dist_info / "licenses").mkdir(parents=True)
+            unreadable = dist_info / "LICENSE"
+            readable = dist_info / "licenses" / "COPYING"
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: perm\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            unreadable.write_text("UNREADABLE", encoding="utf-8")
+            readable.write_text("COPYING TEXT", encoding="utf-8")
+            (dist_info / "RECORD").write_text(
+                "perm-1.0.dist-info/METADATA,,\n"
+                "perm-1.0.dist-info/LICENSE,,\n"
+                "perm-1.0.dist-info/licenses/COPYING,,\n"
+                "perm-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            with patch(
+                "builtins.open",
+                side_effect=self._deny_open_for({unreadable}),
+            ):
+                pkg_info = piplicenses.core._get_pkg_info(
+                    pkg, with_license_files=True
+                )
+
+        self.assertEqual(pkg_info["license_files"], ["licenses/COPYING"])
+        self.assertEqual(pkg_info["license_texts"], ["COPYING TEXT"])
+        self.assertEqual(pkg_info["license_text"], "COPYING TEXT")
+
+    def test_license_file_fallback_all_unreadable_returns_empty(
+        self,
+    ) -> None:
+        """GHI-526: when all fallback matches are unreadable, no error is raised."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dist_info = Path(tmp_dir) / "perm-1.0.dist-info"
+            dist_info.mkdir()
+            unreadable = dist_info / "LICENSE"
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: perm\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            unreadable.write_text("UNREADABLE", encoding="utf-8")
+            (dist_info / "RECORD").write_text(
+                "perm-1.0.dist-info/METADATA,,\n"
+                "perm-1.0.dist-info/LICENSE,,\n"
+                "perm-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            with patch(
+                "builtins.open",
+                side_effect=self._deny_open_for({unreadable}),
+            ):
+                pkg_info = piplicenses.core._get_pkg_info(
+                    pkg, with_license_files=True
+                )
+
+        self.assertEqual(pkg_info["license_files"], [])
+        self.assertNotIn("license_texts", pkg_info)
+        self.assertNotIn("license_file", pkg_info)
+        self.assertNotIn("license_text", pkg_info)
+
+    def test_declared_license_file_unreadable_raises_permission_error(
+        self,
+    ) -> None:
+        """GHI-526: an unreadable declared License-File raises PermissionError."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dist_info = Path(tmp_dir) / "decl-1.0.dist-info"
+            (dist_info / "licenses").mkdir(parents=True)
+            readable = dist_info / "licenses" / "LICENSE"
+            unreadable = dist_info / "licenses" / "NOTICE"
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.4\nName: decl\nVersion: 1.0\n"
+                "License-File: LICENSE\nLicense-File: NOTICE\n",
+                encoding="utf-8",
+            )
+            readable.write_text("MIT", encoding="utf-8")
+            unreadable.write_text("SECRET", encoding="utf-8")
+            (dist_info / "RECORD").write_text(
+                "decl-1.0.dist-info/METADATA,,\n"
+                "decl-1.0.dist-info/licenses/LICENSE,,\n"
+                "decl-1.0.dist-info/licenses/NOTICE,,\n"
+                "decl-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            with (
+                patch(
+                    "builtins.open",
+                    side_effect=self._deny_open_for({unreadable}),
+                ),
+                self.assertRaises(PermissionError),
+            ):
+                piplicenses.core._get_pkg_info(pkg, with_license_files=True)
+
+    def test_declared_license_file_outside_dist_info_unreadable_raises(
+        self,
+    ) -> None:
+        """GHI-526: declared License-File outside .dist-info also raises on PermissionError."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            dist_info = root / "decl-1.0.dist-info"
+            dist_info.mkdir()
+            (root / "decl").mkdir()
+            unreadable = root / "decl" / "COPYING"
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.4\nName: decl\nVersion: 1.0\n"
+                "License-File: COPYING\n",
+                encoding="utf-8",
+            )
+            unreadable.write_text("SECRET", encoding="utf-8")
+            (dist_info / "RECORD").write_text(
+                "decl-1.0.dist-info/METADATA,,\n"
+                "decl/COPYING,,\n"
+                "decl-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            with (
+                patch(
+                    "builtins.open",
+                    side_effect=self._deny_open_for({unreadable}),
+                ),
+                self.assertRaises(PermissionError),
+            ):
+                piplicenses.core._get_pkg_info(pkg, with_license_files=True)
+
+    def test_legacy_included_file_reader_permission_handling(self) -> None:
+        """GHI-526: _read_pkg_included_file and _get_pkg_included_file handle PermissionError."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dist_info = Path(tmp_dir) / "leg-1.0.dist-info"
+            dist_info.mkdir()
+            unreadable = dist_info / "LICENSE"
+            readable = dist_info / "COPYING"
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: leg\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            unreadable.write_text("UNREADABLE", encoding="utf-8")
+            readable.write_text("READABLE", encoding="utf-8")
+            (dist_info / "RECORD").write_text(
+                "leg-1.0.dist-info/METADATA,,\n"
+                "leg-1.0.dist-info/LICENSE,,\n"
+                "leg-1.0.dist-info/COPYING,,\n"
+                "leg-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+            unreadable_rel = PackagePath("leg-1.0.dist-info/LICENSE")
+            readable_rel = PackagePath("leg-1.0.dist-info/COPYING")
+
+            with patch(
+                "builtins.open",
+                side_effect=self._deny_open_for({unreadable}),
+            ):
+                with self.assertRaises(PermissionError):
+                    _read_pkg_included_file(
+                        pkg, [unreadable_rel, readable_rel]
+                    )
+
+                self.assertEqual(
+                    _read_pkg_included_file(
+                        pkg,
+                        [unreadable_rel, readable_rel],
+                        ignore_permission_error=True,
+                    ),
+                    (str(readable.resolve()), "READABLE"),
+                )
+                self.assertEqual(
+                    _read_pkg_included_file(
+                        pkg,
+                        [unreadable_rel],
+                        ignore_permission_error=True,
+                    ),
+                    (None, LICENSE_UNKNOWN),
+                )
+                self.assertEqual(
+                    piplicenses.core._get_pkg_included_file(
+                        pkg, piplicenses.LEGACY_LICENSE_BY_FILE_PATTERN
+                    ),
+                    (str(readable.resolve()), "READABLE"),
+                )
 
     def test_bad_call_of_get_pkg_info_when_passing_junk(self) -> None:
         """Tests that args for `piplicenses.core._get_pkg_info` are type validated at runtime.

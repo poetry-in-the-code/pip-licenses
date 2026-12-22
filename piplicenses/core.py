@@ -424,12 +424,40 @@ METADATA_KEYS: dict[
 }
 
 
+def _read_contained_file_text(
+    abs_path: Path,
+    *,
+    ignore_permission_error: bool = False,
+) -> Union[str, None]:
+    """Read UTF-8 text from a contained package file.
+
+    Returns ``None`` on ``PermissionError`` when ``ignore_permission_error`` is
+    ``True``; otherwise propagates the error.
+    """
+    try:
+        with open(
+            abs_path, encoding="utf-8", errors="backslashreplace"
+        ) as file_handle:
+            return file_handle.read()
+    except PermissionError:
+        if ignore_permission_error:
+            return None
+        raise
+
+
 def _get_pkg_included_file(
-    pkg: Distribution, file_names_rgx: str
+    pkg: Distribution,
+    file_names_rgx: str,
+    *,
+    ignore_permission_error: bool = True,
 ) -> tuple[Union[str, None], str]:
     """
     Attempt to find the package's included file on disk and return the
     tuple (included_file_path, included_file_contents).
+
+    By default, unreadable discovered files (``PermissionError``) are skipped
+    so searching continues for the next readable match. Callers reading
+    explicitly declared files should pass ``ignore_permission_error=False``.
 
     Dev note: This helper is intended to only take values from
     `piplicenses.cli._search_config.getRegexForExtraFiles` going forward.
@@ -437,14 +465,24 @@ def _get_pkg_included_file(
     [GHI-401] The file is decoded as utf-8 atm. See-also GHI #401
     """
     return _read_pkg_included_file(
-        pkg, _filter_pkg_included_paths(pkg, file_names_rgx)
+        pkg,
+        _filter_pkg_included_paths(pkg, file_names_rgx),
+        ignore_permission_error=ignore_permission_error,
     )
 
 
 def _read_pkg_included_file(
-    pkg: Distribution, matched_rel_paths: Iterable[PackagePath]
+    pkg: Distribution,
+    matched_rel_paths: Iterable[PackagePath],
+    *,
+    ignore_permission_error: bool = False,
 ) -> tuple[Union[str, None], str]:
-    """Read the first available file among the matching package paths."""
+    """Read the first available file among the matching package paths.
+
+    When ``ignore_permission_error`` is ``True``, unreadable files are skipped
+    and searching continues. When ``False`` (the default), ``PermissionError``
+    is propagated.
+    """
     included_file = None
     included_text = LICENSE_UNKNOWN
     for rel_path in matched_rel_paths:
@@ -455,11 +493,14 @@ def _read_pkg_included_file(
         )  # restricted as of v6.0.2
         if not abs_path or not abs_path.is_file():
             continue  # pragma: no cover
+        file_text = _read_contained_file_text(
+            abs_path,
+            ignore_permission_error=ignore_permission_error,
+        )
+        if file_text is None:
+            continue
         included_file = str(abs_path)
-        with open(
-            abs_path, encoding="utf-8", errors="backslashreplace"
-        ) as included_file_handle:
-            included_text = included_file_handle.read()
+        included_text = file_text
         break
     return (included_file, included_text)
 
@@ -603,7 +644,8 @@ def _get_pkg_info(
                 break
         pkg_info[field_name] = value  # type: ignore[assignment]
 
-    fallback_files: list[tuple[PackagePath, Path]] = []
+    fallback_files: list[str] = []
+    fallback_texts: list[str] = []
     if (
         _with_license_files
         and not pkg_info["license_files"]
@@ -615,6 +657,9 @@ def _get_pkg_info(
         # package (vendored licenses, `license.py`) are not considered.
         # Legacy compatibility only: after v6.1 this is meant to depend on
         # `--with-legacy-files` alone, see GHI-407.
+        # GHI-526 -- unreadable discovered fallback files are skipped so a
+        # permission failure does not abort the listing; file names and texts
+        # are recorded together to stay aligned.
         for rel_path in sorted(
             _filter_pkg_included_paths(pkg, LEGACY_LICENSE_BY_FILE_PATTERN),
             key=lambda rel_path: rel_path.as_posix(),
@@ -627,18 +672,20 @@ def _get_pkg_info(
                 continue
             # Same containment check as the other readers (GHSA-v5g4-rj82-j6hf)
             abs_path = _contained_pkg_file(pkg, rel_path)
-            if abs_path is not None:
-                fallback_files.append((rel_path, abs_path))
-        pkg_info["license_files"] = [
-            "/".join(rel_path.parts[1:]) for rel_path, _ in fallback_files
-        ]
+            if abs_path is None:
+                continue
+            text = _read_contained_file_text(
+                abs_path,
+                ignore_permission_error=True,
+            )
+            if text is None:
+                continue
+            fallback_files.append("/".join(rel_path.parts[1:]))
+            fallback_texts.append(text)
+        pkg_info["license_files"] = fallback_files
 
-    if fallback_files:
-        # Read each text from the resolved file that passed the check.
-        pkg_info["license_texts"] = [
-            abs_path.read_text(encoding="utf-8", errors="backslashreplace")
-            for _, abs_path in fallback_files
-        ]
+    if fallback_texts:
+        pkg_info["license_texts"] = fallback_texts
     elif _with_license_files:  # conditional for < v6+
         pkg_texts: Union[list[Union[str, None]], None] = (
             _get_declared_license_texts(
@@ -1299,14 +1346,18 @@ def _find_declared_license_files(
             continue
         if not has_licenses_dir and name not in paths:
             # Retain the legacy lookup outside the metadata directory.
-            filename, text = _get_pkg_included_file(pkg, name)
+            filename, text = _get_pkg_included_file(
+                pkg, name, ignore_permission_error=False
+            )
         else:
             candidates = (
                 paths[key]
                 for key in (f"licenses/{name}", name)
                 if key in paths
             )
-            filename, text = _read_pkg_included_file(pkg, candidates)
+            filename, text = _read_pkg_included_file(
+                pkg, candidates, ignore_permission_error=False
+            )
         if filename:
             matches.add((filename, text))
     return matches
