@@ -589,48 +589,94 @@ def _do_filter_iteration(
         return _filter_string(cast(str, sub_item), encoding=encoding)
 
 
-def _get_pkg_info(
-    *args: Any, **kwargs: Any
-) -> dict[str, Union[str, list[str], dict[str, Union[str, list[str], None]]]]:
-    pkg = None
+def _extract_pkg_arg(
+    args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Distribution:
+    """Extract and validate the ``Distribution`` argument."""
     if len(args) > 0 and isinstance(args[0], Distribution):
-        pkg = cast(Distribution, args[0])
-        args = args[1:]
+        pkg = args[0]
     else:
         pkg = kwargs.pop("pkg", None)
     if not isinstance(
         pkg, Distribution
     ):  # defensive code to support runtime typing
         raise TypeError("[CWE-573] pkg must be a Distribution") from None
-    _config: Union[Configuration, None] = kwargs.get("config")
-    # Morally this should include a "and isinstance(_config, Configuration)"
-    _conf_is_truthy: bool = _config is not None
-    _with_license_files: bool = kwargs.get(
-        "with_license_files",
-        _config.with_license_files  # type: ignore[union-attr]
-        if _conf_is_truthy
-        else kwargs.get(
-            "with_license_file",
-            _config.with_license_file if _conf_is_truthy else False,  # type: ignore[union-attr]
-        ),  # type: ignore[union-attr]
-    )
-    _with_legacy_files: bool = _with_license_files  # TODO: GHI-407
-    _with_other_files: bool = kwargs.get(
-        "with_other_files",
-        _config.with_other_files if _conf_is_truthy else False,  # type: ignore[union-attr]
-    )
-    _filter_strings: bool = kwargs.get(
-        "filter_strings",
-        _config.filter_strings if _conf_is_truthy else False,  # type: ignore[union-attr]
-    )
+    return pkg
 
+
+def _get_config_opt(
+    kwargs: dict[str, Any],
+    config: Union[Configuration, None],
+    key: str,
+    default: Union[bool, str] = False,
+) -> Union[bool, str]:
+    """Resolve an option from ``kwargs`` or ``config``."""
+    if key in kwargs:
+        return cast(Union[bool, str], kwargs[key])
+    if config is not None:
+        return cast(Union[bool, str], getattr(config, key))
+    return default
+
+
+def _select_metadata_field(
+    metadata: Message,
+    selector_fns: Iterable[
+        Callable[
+            [Message],
+            Union[
+                str, list[str], dict[str, Union[str, list[str], None]], None
+            ],
+        ]
+    ],
+) -> Union[str, list[str], dict[str, Union[str, list[str], None]], None]:
+    """Return the first truthy metadata value, or the last value found."""
+    value: Union[
+        str, list[str], dict[str, Union[str, list[str], None]], None
+    ] = None
+    for field_selector_fn in selector_fns:
+        value = field_selector_fn(metadata)
+        if value:
+            return value
+    return value
+
+
+def _populate_legacy_info(
+    pkg_info: dict[
+        str, Union[str, list[str], dict[str, Union[str, list[str], None]]]
+    ],
+    pkg: Distribution,
+) -> None:
+    """Merge non-empty legacy license fields into ``pkg_info``."""
+    pkg_info |= {
+        leg_key: leg_value
+        for leg_key, leg_value in fallback_license_retrieval(pkg).items()
+        if leg_value and leg_value is not LICENSE_UNKNOWN
+    }
+
+
+def _populate_metadata_fields(
+    pkg_info: dict[
+        str, Union[str, list[str], dict[str, Union[str, list[str], None]]]
+    ],
+    metadata: Message,
+) -> None:
+    """Populate standard ``METADATA_KEYS`` fields in ``pkg_info``."""
+    for field_name, field_selector_fns in METADATA_KEYS.items():
+        pkg_info[field_name] = _select_metadata_field(  # type: ignore[assignment]
+            metadata, field_selector_fns
+        )
+
+
+def _init_pkg_info(
+    pkg: Distribution,
+) -> dict[str, Union[str, list[str], dict[str, Union[str, list[str], None]]]]:
+    """Build initial ``pkg_info`` mapping from distribution metadata."""
     pkg_name: str = pkg.metadata["name"]
     normal_pkg_name = normalize_pkg_name(pkg_name)
     # fail closed
     if not normal_pkg_name:  # pragma: no cover
         raise TypeError("[CWE-573] pkg must be a valid!") from None
     normal_pkg_version = normalize_version(pkg.version)
-    legacy_info = fallback_license_retrieval(pkg)
     pkg_info: dict[
         str, Union[str, list[str], dict[str, Union[str, list[str], None]]]
     ] = {
@@ -638,36 +684,111 @@ def _get_pkg_info(
         "version": normal_pkg_version,
         "namever": f"{normal_pkg_name} {normal_pkg_version}",
     }
-    # filter the legacy info and union
-    pkg_info |= {
-        leg_key: leg_value
-        for leg_key, leg_value in legacy_info.items()
-        if (
-            leg_value
-            and (leg_value is not None)
-            and (len(leg_value) > 0)
-            and (leg_value is not LICENSE_UNKNOWN)
-        )
-    }
+    _populate_legacy_info(pkg_info, pkg)
+    # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
+    # Type hint of `Distribution.metadata` states `PackageMetadata`
+    # but it's actually of type `email.message.Message`
+    _populate_metadata_fields(
+        pkg_info,
+        cast(Message, pkg.metadata),
+    )
+    return pkg_info
 
-    metadata = pkg.metadata
-    for field_name, field_selector_fns in METADATA_KEYS.items():
-        value = None
-        for field_selector_fn in field_selector_fns:
-            # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
-            # Type hint of `Distribution.metadata` states `PackageMetadata`
-            # but it's actually of type `email.message.Message`
-            value = field_selector_fn(metadata)  # type: ignore[arg-type]
-            if value:
-                break
-        pkg_info[field_name] = value  # type: ignore[assignment]
 
+def _dist_info_root(pkg: Distribution) -> Union[Path, None]:
+    """Return the package's ``.dist-info`` directory path if available."""
+    metadata_dir = getattr(pkg, "_path", None)
+    if metadata_dir is None:
+        return None
+    candidate = Path(str(metadata_dir))
+    return candidate if candidate.name.endswith(".dist-info") else None
+
+
+def _is_dist_info_relative_path(rel_path: PackagePath) -> bool:
+    """Check that ``rel_path`` sits under a ``.dist-info`` directory."""
+    return (
+        len(rel_path.parts) >= 2
+        and rel_path.parts[0].endswith(".dist-info")
+        and ".." not in rel_path.parts
+    )
+
+
+def _collect_dist_info_fallback_licenses(
+    pkg: Distribution,
+) -> tuple[list[str], list[str]]:
+    """Collect readable fallback license files and texts from metadata."""
+    dist_info_root = _dist_info_root(pkg)
     fallback_files: list[str] = []
     fallback_texts: list[str] = []
-    if (
-        _with_license_files
+    for rel_path in sorted(
+        _filter_pkg_included_paths(pkg, LEGACY_LICENSE_BY_FILE_PATTERN),
+        key=lambda path_item: path_item.as_posix(),
+    ):
+        if not _is_dist_info_relative_path(rel_path):
+            continue
+        # Restrict fallback matches to the distribution's `.dist-info`
+        # directory (GHSA-v5g4-rj82-j6hf).
+        _, text = _read_contained_file_text(
+            pkg,
+            rel_path,
+            trusted_install_root=dist_info_root,
+            ignore_permission_error=True,
+        )
+        if text is None:
+            continue
+        fallback_files.append("/".join(rel_path.parts[1:]))
+        fallback_texts.append(text)
+    return (fallback_files, fallback_texts)
+
+
+def _should_use_fallback_license_files(
+    pkg_info: dict[
+        str, Union[str, list[str], dict[str, Union[str, list[str], None]]]
+    ],
+    with_license_files: bool,
+    with_legacy_files: bool,
+) -> bool:
+    """Return whether ``.dist-info`` fallback license discovery applies."""
+    return bool(
+        with_license_files
         and not pkg_info["license_files"]
-        and ("6.0." in __version__ or _with_legacy_files)
+        and ("6.0." in __version__ or with_legacy_files)
+    )
+
+
+def _populate_declared_license_texts(
+    pkg: Distribution,
+    pkg_info: dict[
+        str, Union[str, list[str], dict[str, Union[str, list[str], None]]]
+    ],
+) -> None:
+    """Populate ``license_texts`` from declared ``license_files``."""
+    # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
+    # mypy demands this be a list[Union[str, None]] but
+    # we are actually checking for NoneType elements at runtime
+    filelist = (
+        cast(list[Union[str, None]], pkg_info["license_files"])
+        if pkg_info["license_files"]
+        else None
+    )
+    pkg_texts = _get_declared_license_texts(pkg, filelist=filelist)
+    if (
+        pkg_texts and None not in pkg_texts
+    ):  # https://github.com/poetry-in-the-code/pip-licenses/pull/346#discussion_r3609573407
+        pkg_info["license_texts"] = cast(list[str], pkg_texts)
+
+
+def _populate_license_files(
+    pkg: Distribution,
+    pkg_info: dict[
+        str, Union[str, list[str], dict[str, Union[str, list[str], None]]]
+    ],
+    with_license_files: bool,
+    with_legacy_files: bool,
+) -> None:
+    """Populate ``license_files`` and ``license_texts`` in ``pkg_info``."""
+    if _should_use_fallback_license_files(
+        pkg_info, with_license_files, with_legacy_files
     ):
         # GHI-469 -- no `License-File` is declared in the metadata, so fall
         # back to searching the files shipped in `.dist-info` (including
@@ -678,149 +799,184 @@ def _get_pkg_info(
         # GHI-526 -- unreadable discovered fallback files are skipped so a
         # permission failure does not abort the listing; file names and texts
         # are recorded together to stay aligned.
-        metadata_dir = getattr(pkg, "_path", None)
-        dist_info_root = (
-            Path(str(metadata_dir))
-            if metadata_dir is not None
-            and Path(str(metadata_dir)).name.endswith(".dist-info")
-            else None
+        fallback_files, fallback_texts = _collect_dist_info_fallback_licenses(
+            pkg
         )
-        for rel_path in sorted(
-            _filter_pkg_included_paths(pkg, LEGACY_LICENSE_BY_FILE_PATTERN),
-            key=lambda rel_path: rel_path.as_posix(),
-        ):
-            if (
-                len(rel_path.parts) < 2
-                or not rel_path.parts[0].endswith(".dist-info")
-                or ".." in rel_path.parts
-            ):
-                continue
-            # Restrict fallback matches to the distribution's `.dist-info`
-            # directory (GHSA-v5g4-rj82-j6hf).
-            abs_path, text = _read_contained_file_text(
-                pkg,
-                rel_path,
-                trusted_install_root=dist_info_root,
-                ignore_permission_error=True,
-            )
-            if abs_path is None or text is None:
-                continue
-            fallback_files.append("/".join(rel_path.parts[1:]))
-            fallback_texts.append(text)
         pkg_info["license_files"] = fallback_files
+        if fallback_texts:
+            pkg_info["license_texts"] = fallback_texts
+        return
+    if with_license_files:  # conditional for < v6+
+        _populate_declared_license_texts(pkg, pkg_info)
 
-    if fallback_texts:
-        pkg_info["license_texts"] = fallback_texts
-    elif _with_license_files:  # conditional for < v6+
-        pkg_texts: Union[list[Union[str, None]], None] = (
-            _get_declared_license_texts(
-                pkg,
-                # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
-                # mypy demands this be a list[Union[str, None]] but
-                # we are actually checking for NoneType elements at runtime
-                # plus this is just a workaround to ensure no regressions,
-                # and refactoring is just technical-debt
-                filelist=cast(list[str], pkg_info["license_files"])  # type: ignore[arg-type]
-                if pkg_info[
-                    "license_files"
-                ]  # intent here is to skip '[]' and missing KvPs
-                else None,
-            )
+
+def _populate_other_files(
+    pkg: Distribution,
+    pkg_info: dict[
+        str, Union[str, list[str], dict[str, Union[str, list[str], None]]]
+    ],
+) -> None:
+    """Populate ``other_files`` and ``other_texts`` in ``pkg_info``."""
+    other_files: list[str] = []
+    other_texts: list[str] = []
+    for rel_path in sorted(
+        _filter_pkg_included_paths(pkg, LICENSE_BY_OTHER_FILE_PATTERN),
+        key=lambda path_item: path_item.as_posix(),
+    ):
+        _, text = _read_contained_file_text(
+            pkg,
+            rel_path,
+            ignore_permission_error=True,
         )
-        if (
-            pkg_texts and None not in pkg_texts
-        ):  # https://github.com/poetry-in-the-code/pip-licenses/pull/346#discussion_r3609573407
-            pkg_info["license_texts"] = cast(list[str], pkg_texts)
+        if text is None:
+            continue
+        other_files.append(str(rel_path))
+        other_texts.append(text)
+    pkg_info["other_files"] = other_files
+    if other_texts:
+        pkg_info["other_texts"] = other_texts
+
+
+def _filter_pkg_info_strings(
+    pkg_info: dict[
+        str, Union[str, list[str], dict[str, Union[str, list[str], None]]]
+    ],
+    encoding: str,
+) -> None:
+    """Filter non-``None`` values in ``pkg_info`` for ``encoding``."""
+    for key, val in pkg_info.items():
+        if val is not None:  # ignore top-level None values
+            pkg_info[key] = _do_filter_iteration(
+                val,
+                encoding=encoding,
+            )
+
+
+def _get_pkg_info(
+    *args: Any, **kwargs: Any
+) -> dict[str, Union[str, list[str], dict[str, Union[str, list[str], None]]]]:
+    pkg = _extract_pkg_arg(args, kwargs)
+    _config: Union[Configuration, None] = kwargs.get("config")
+    # Morally this should include a "and isinstance(_config, Configuration)"
+    _with_license_files: bool = bool(
+        _get_config_opt(
+            kwargs,
+            _config,
+            "with_license_files",
+            kwargs.get("with_license_file", False),
+        )
+    )
+    _with_legacy_files: bool = _with_license_files  # TODO: GHI-407
+    _with_other_files: bool = bool(
+        _get_config_opt(kwargs, _config, "with_other_files", False)
+    )
+    _filter_strings: bool = bool(
+        _get_config_opt(kwargs, _config, "filter_strings", False)
+    )
+
+    pkg_info = _init_pkg_info(pkg)
+    _populate_license_files(
+        pkg, pkg_info, _with_license_files, _with_legacy_files
+    )
 
     if _with_other_files:  # conditional for < v6+
-        other_files: list[str] = []
-        other_texts: list[str] = []
-        for rel_path in sorted(
-            _filter_pkg_included_paths(pkg, LICENSE_BY_OTHER_FILE_PATTERN),
-            key=lambda rel_path: rel_path.as_posix(),
-        ):
-            abs_path, text = _read_contained_file_text(
-                pkg,
-                rel_path,
-                ignore_permission_error=True,
-            )
-            if abs_path is None or text is None:
-                continue
-            other_files.append(str(rel_path))
-            other_texts.append(text)
-        pkg_info["other_files"] = other_files
-        if other_texts:
-            pkg_info["other_texts"] = other_texts
+        _populate_other_files(pkg, pkg_info)
 
     if _filter_strings:
         _filter_code_page: str = str(
-            kwargs.get(
-                "filter_code_page",
-                _config.filter_code_page if _conf_is_truthy else "latin1",  # type: ignore[union-attr]
-            )
+            _get_config_opt(kwargs, _config, "filter_code_page", "latin1")
         )
-        for key, val in pkg_info.items():
-            if val is not None:  # ignore top-level None values
-                pkg_info[key] = _do_filter_iteration(
-                    val,
-                    encoding=_filter_code_page,
-                )
+        _filter_pkg_info_strings(pkg_info, _filter_code_page)
 
     return pkg_info
 
 
-def _get_python_sys_path(executable: str) -> list[str]:
-    import json
-    import os
-    from subprocess import DEVNULL as _subprocess_DEVNULL  # nosec
-    from subprocess import run as _subprocess_run  # nosec
+_PROHIBITED_ENV_PREFIXES: tuple[str, ...] = (
+    "GITHUB_",
+    "SSH",
+    "AWS_",
+    "AZURE_",
+    "GOOGLE_",
+    "GCP_",
+    "GH_",
+    "GITLAB_",
+    "NPM_",
+    # "PIP_",  # do we still want this?
+    "POETRY_",
+    "DOCKER_",
+    "KUBECONFIG",
+    "GIT_",
+    "DATABASE_",
+    "REDIS_",
+    "POSTGRES_",
+    "MYSQL_",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "LD_",
+    "DYLD_",
+)
 
-    # env helper workaround (defense-in-depth):
-    def _starts_with_prohibited(input: str) -> bool:
-        """Not part of the public API."""
-        if not input:  # pragma: no cover
-            return False
-        # otherwise
-        _key: str = input.upper()
-        return (
-            bool(
-                not _key.startswith("GITHUB_")
-                and not _key.startswith("SSH")
-                and not _key.startswith("AWS_")
-                and not _key.startswith("AZURE_")
-                and not _key.startswith("GOOGLE_")
-                and not _key.startswith("GCP_")
-                and not _key.startswith("GH_")
-                and not _key.startswith("GITLAB_")
-                and not _key.startswith("NPM_")
-                # and not _key.startswith("PIP_")  # do we still want this?
-                and not _key.startswith("POETRY_")
-                and not _key.startswith("DOCKER_")
-                and not _key.startswith("KUBECONFIG")
-                and not _key.startswith("GIT_")
-                and not _key.startswith("DATABASE_")
-                and not _key.startswith("REDIS_")
-                and not _key.startswith("POSTGRES_")
-                and not _key.startswith("MYSQL_")
-                and not _key.startswith("HTTP_PROXY")
-                and not _key.startswith("HTTPS_PROXY")
-                and not _key.startswith("ALL_PROXY")
-                and not _key.startswith("NO_PROXY")
-                and not _key.startswith("LD_")
-                and not _key.startswith("DYLD_")
-            )
-            or False  # pragma: no cover
-        )
 
-    # Prevent Python environment settings in the caller from changing the
-    # child interpreter's startup behavior.
+def _is_allowed_subprocess_env_key(key: str) -> bool:
+    """Return whether an environment variable name is safe for child probing."""
+    if not key:  # pragma: no cover
+        return False
+    upper_key = key.upper()
+    return not (
+        upper_key.startswith("PYTHON")
+        or upper_key.startswith(_PROHIBITED_ENV_PREFIXES)
+        or upper_key in {"VIRTUAL_ENV", "VIRTUALENV_PROMPT"}
+    )
+
+
+def _sanitized_subprocess_env() -> dict[str, str]:
+    """Build a sanitized environment mapping for probing child Python."""
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.upper().startswith("PYTHON")
-        and _starts_with_prohibited(input=key)
-        and key.upper() not in {"VIRTUAL_ENV", "VIRTUALENV_PROMPT"}
+        if _is_allowed_subprocess_env_key(key)
     }
+    return {
+        **env,
+        "PYTHONPATH": "",
+        "VIRTUAL_ENV": "",
+        "VIRTUALENV_PROMPT": "",  # further mitigate against: CVE-2026-102937
+    }
+
+
+def _parse_python_version_pair(version_text: str) -> tuple[int, int]:
+    """Parse ``major.minor`` output from the target Python interpreter."""
+    try:
+        major, minor = map(int, version_text.strip().split("."))
+    except (
+        AttributeError,
+        TypeError,
+        ValueError,
+    ) as _cause:  # pragma: no cover
+        raise RuntimeError(
+            "Unable to determine the target Python version"
+        ) from _cause
+    return (major, minor)
+
+
+def _validate_sys_path_list(paths: object) -> list[str]:
+    """Validate the JSON-decoded ``sys.path`` list."""
+    if not isinstance(paths, list) or not all(
+        isinstance(path, str) for path in paths
+    ):  # pragma: no cover
+        raise ValueError("Python interpreter returned an invalid sys.path")
+    return cast(list[str], paths)
+
+
+def _get_python_sys_path(executable: str) -> list[str]:
+    import json
+    from subprocess import DEVNULL as _subprocess_DEVNULL  # nosec
+    from subprocess import run as _subprocess_run  # nosec
+
+    # Prevent Python environment settings in the caller from changing the
+    # child interpreter's startup behavior.
     common_args: dict = {
         "shell": False,
         "stdin": _subprocess_DEVNULL,  # nosec
@@ -829,12 +985,7 @@ def _get_python_sys_path(executable: str) -> list[str]:
         "encoding": "utf-8",
         "check": True,
         "timeout": 10,
-        "env": {
-            **env,
-            "PYTHONPATH": "",
-            "VIRTUAL_ENV": "",
-            "VIRTUALENV_PROMPT": "",  # further mitigate against: CVE-2026-102937
-        },
+        "env": _sanitized_subprocess_env(),
         "close_fds": True,
     }
     version_probe = (
@@ -845,16 +996,7 @@ def _get_python_sys_path(executable: str) -> list[str]:
         [executable, "-E", "-c", version_probe],
         **common_args,
     )
-    try:
-        major, minor = map(int, version_output.stdout.strip().split("."))
-    except (
-        AttributeError,
-        TypeError,
-        ValueError,
-    ) as _cause:  # pragma: no cover
-        raise RuntimeError(
-            "Unable to determine the target Python version"
-        ) from _cause
+    major, minor = _parse_python_version_pair(version_output.stdout)
     interpreter_args = [executable, "-E"]
     if (major, minor) >= (3, 11):
         interpreter_args.append("-P")
@@ -864,12 +1006,11 @@ def _get_python_sys_path(executable: str) -> list[str]:
         [*interpreter_args, "-c", script],
         **common_args,
     )
-    paths = json.loads(output.stdout)
-    if not isinstance(paths, list) or not all(
-        isinstance(path, str) for path in paths
-    ):  # pragma: no cover
-        raise ValueError("Python interpreter returned an invalid sys.path")
-    return [path for path in paths if path]
+    return [
+        path
+        for path in _validate_sys_path_list(json.loads(output.stdout))
+        if path
+    ]
 
 
 def _filter_pkg_included_paths(
@@ -1205,6 +1346,23 @@ def is_within(
         return False
 
 
+def _resolve_contained_candidate(
+    pkg: Distribution,
+    rel_path: PackagePath,
+    trusted_install_root: Union[Path, None] = None,
+) -> Union[Path, None]:
+    """Resolve ``rel_path`` strictly and verify containment in the root."""
+    root = _pkg_trusted_root(pkg, trusted_install_root)
+    if root is None:
+        return None
+    # Resolve the located file so symlinks are included in the check.
+    candidate = Path(str(pkg.locate_file(rel_path))).resolve(strict=True)
+    candidate.relative_to(root)
+    if candidate == root or not candidate.is_file():
+        return None
+    return candidate
+
+
 def _contained_pkg_file(
     pkg: Distribution,
     rel_path: PackagePath,
@@ -1306,16 +1464,10 @@ def _contained_pkg_file(
         >>>
 
     """
-    root = _pkg_trusted_root(pkg, trusted_install_root)
-    if root is None:
-        return None
     try:
-        # Resolve the located file so symlinks are included in the check.
-        candidate = Path(str(pkg.locate_file(rel_path))).resolve(strict=True)
-        candidate.relative_to(root)
-        if candidate == root or not candidate.is_file():
-            return None
-        return candidate
+        return _resolve_contained_candidate(
+            pkg, rel_path, trusted_install_root
+        )
     except PermissionError:
         if ignore_permission_error:
             return None

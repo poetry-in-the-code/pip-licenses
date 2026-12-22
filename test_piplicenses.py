@@ -2827,8 +2827,6 @@ def test_output_file_success(monkeypatch: pytest.MonkeyPatch) -> None:
     import io  # always import for guiding mypy, as per PEP-749
 
     def mocked_open(*args: Any, **kwargs: Any) -> io.TextIOWrapper:
-        import tempfile
-
         return tempfile.TemporaryFile("w")
 
     mocked_stdout = MockStdStream()
@@ -3106,7 +3104,6 @@ def test_fail_on_with_empty_tokens(
 
 
 def test_different_python() -> None:
-    import tempfile
     from venv import (  # type: ignore[attr-defined]  # ty: ignore[unused-ignore-comment]
         subprocess as venv_subprocess,  # ty: ignore[unresolved-import]
     )  # local import -- this works and limits exposing the dangerous subprocess module globally
