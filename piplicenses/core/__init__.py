@@ -68,7 +68,6 @@ from .. import (
     LICENSE_BY_OTHER_FILE_PATTERN,
     LICENSE_UNKNOWN,
     PEP735_URL_KEY,
-    TYPE_CHECKING,  # noqa: F401 -- Re-export as part of our internal typing API
     Path,  # from pathlib import Path
     __pkgname__,
     __version__,  # Re-export as part of data API (also used below)
