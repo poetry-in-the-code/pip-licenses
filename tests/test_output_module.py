@@ -49,7 +49,8 @@ from ._test_output_tables import (
 class CSVSheetFormatTests(unittest.TestCase):
     """Tests for the spreadsheet-oriented CSV variant (see GHI #490)."""
 
-    def _table(self) -> "CSVSheetPrettyTable":  # noqa: F821
+    @staticmethod
+    def _table() -> "CSVSheetPrettyTable":  # noqa: F821
         from piplicenses.output._sheet import CSVSheetPrettyTable
 
         return CSVSheetPrettyTable(["Name", "Author"])
@@ -74,7 +75,8 @@ class CSVSheetFormatTests(unittest.TestCase):
         table.add_row(["cr", chr(13) + "WEBSERVICE(x)"])
         table.add_row(["lf", chr(10) + "WEBSERVICE(x)"])
         result = table.get_string()
-        self.assertIn("'" + " " * 7 + "WEBSERVICE(x)", result)
+        # prettytable 3.16 keeps the tab; newer releases expand it to seven spaces.
+        self.assertRegex(result, r"'(	| {7})WEBSERVICE\(x\)")
         self.assertIn("'" + chr(13) + "WEBSERVICE(x)", result)
         self.assertIn("'" + chr(10) + "WEBSERVICE(x)", result)
 
