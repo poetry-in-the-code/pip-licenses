@@ -77,6 +77,7 @@ class FormatArg(NoValueEnum):
     JSON = J = auto()
     JSON_LICENSE_FINDER = JLF = auto()
     CSV = auto()
+    CSV_SHEET = auto()
 
 
 def value_to_enum_key(value: str) -> str:
