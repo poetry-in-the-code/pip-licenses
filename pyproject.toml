@@ -188,7 +188,7 @@ unused-ignore-comment = "warn"
 redundant-cast = "warn"
 
 [tool.coverage.run]
-include = ["piplicenses/*.py", "piplicenses/output/*.py", "piplicenses/cli/*.py"]
+include = ["piplicenses/*.py", "piplicenses/output/*.py", "piplicenses/core/*.py", "piplicenses/cli/*.py"]
 
 # no-longer used as of v6.0.0rc24
 [tool.pip-tools.compile]
