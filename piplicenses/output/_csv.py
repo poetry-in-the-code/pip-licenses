@@ -50,7 +50,8 @@ COMMA: str = ","
 class CSVPrettyTable(PrettyTable):
     """PrettyTable-like class exporting to CSV"""
 
-    def _prepare_cell(self, val: encodeable) -> encodeable:
+    @staticmethod
+    def _prepare_cell(val: encodeable) -> encodeable:
         """Hook applied to a cell (or header) before it is quote-escaped.
 
         The plain CSV format writes every value exactly as it was given.

@@ -82,7 +82,8 @@ def _sanitize_cell_value(val: encodeable) -> str:
 class CSVSheetPrettyTable(CSVPrettyTable):
     """CSV table whose cells are guarded for opening in a spreadsheet."""
 
-    def _prepare_cell(self, val: encodeable) -> str:
+    @staticmethod
+    def _prepare_cell(val: encodeable) -> str:
         """Guard the raw cell value (before prettytable formats the row)."""
         return _sanitize_cell_value(val)
 
