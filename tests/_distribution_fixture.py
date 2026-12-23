@@ -152,7 +152,7 @@ def create_distribution_fixture(
     return info_dir
 
 
-class DistributionFixtureTestCase(unittest.TestCase):
+class DistributionFixtureTestCase(unittest.TestCase):  # skipcq
     """Genralized package distribution fixture based `unittest.TestCase` template."""
 
     package_spec = PackageSpec()
