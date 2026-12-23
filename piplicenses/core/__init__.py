@@ -33,6 +33,8 @@ The core of the pip-licenses module.
 To be documented.
 """
 
+import errno
+import os
 import sys
 from collections.abc import (
     Callable,
@@ -424,12 +426,62 @@ METADATA_KEYS: dict[
 }
 
 
+def _read_readable_file_text(abs_path: Path) -> str:
+    """Verify readability via :func:`os.access` and read UTF-8 text."""
+    if not os.access(abs_path, os.R_OK):
+        raise PermissionError(
+            errno.EACCES, os.strerror(errno.EACCES), str(abs_path)
+        )
+    with open(
+        abs_path, encoding="utf-8", errors="backslashreplace"
+    ) as file_handle:
+        return file_handle.read()
+
+
+def _read_contained_file_text(
+    pkg: Distribution,
+    rel_path: PackagePath,
+    *,
+    trusted_install_root: Union[Path, None] = None,
+    ignore_permission_error: bool = False,
+) -> tuple[Union[Path, None], Union[str, None]]:
+    """Resolve, validate, and read UTF-8 text from a contained package file.
+
+    Enforces package containment via :func:`_contained_pkg_file` and checks
+    readability with :func:`os.access` before opening the file. Returns
+    ``(None, None)`` when the path is missing, uncontained, or unreadable with
+    ``ignore_permission_error=True``; otherwise propagates
+    ``PermissionError``.
+    """
+    abs_path = _contained_pkg_file(
+        pkg,
+        rel_path,
+        trusted_install_root=trusted_install_root,
+        ignore_permission_error=ignore_permission_error,
+    )
+    if abs_path is None:
+        return (None, None)
+    try:
+        return (abs_path, _read_readable_file_text(abs_path))
+    except PermissionError:
+        if ignore_permission_error:
+            return (None, None)
+        raise
+
+
 def _get_pkg_included_file(
-    pkg: Distribution, file_names_rgx: str
+    pkg: Distribution,
+    file_names_rgx: str,
+    *,
+    ignore_permission_error: bool = True,
 ) -> tuple[Union[str, None], str]:
     """
     Attempt to find the package's included file on disk and return the
     tuple (included_file_path, included_file_contents).
+
+    By default, unreadable discovered files (``PermissionError``) are skipped
+    so searching continues for the next readable match. Callers reading
+    explicitly declared files should pass ``ignore_permission_error=False``.
 
     Dev note: This helper is intended to only take values from
     `piplicenses.cli._search_config.getRegexForExtraFiles` going forward.
@@ -437,14 +489,24 @@ def _get_pkg_included_file(
     [GHI-401] The file is decoded as utf-8 atm. See-also GHI #401
     """
     return _read_pkg_included_file(
-        pkg, _filter_pkg_included_paths(pkg, file_names_rgx)
+        pkg,
+        _filter_pkg_included_paths(pkg, file_names_rgx),
+        ignore_permission_error=ignore_permission_error,
     )
 
 
 def _read_pkg_included_file(
-    pkg: Distribution, matched_rel_paths: Iterable[PackagePath]
+    pkg: Distribution,
+    matched_rel_paths: Iterable[PackagePath],
+    *,
+    ignore_permission_error: bool = False,
 ) -> tuple[Union[str, None], str]:
-    """Read the first available file among the matching package paths."""
+    """Read the first available file among the matching package paths.
+
+    When ``ignore_permission_error`` is ``True``, unreadable files are skipped
+    and searching continues. When ``False`` (the default), ``PermissionError``
+    is propagated.
+    """
     included_file = None
     included_text = LICENSE_UNKNOWN
     for rel_path in matched_rel_paths:
@@ -452,14 +514,19 @@ def _read_pkg_included_file(
         abs_path = _contained_pkg_file(
             pkg,
             rel_path,
-        )  # restricted as of v6.0.2
+            ignore_permission_error=False,  # fail closed and early
+        )
         if not abs_path or not abs_path.is_file():
             continue  # pragma: no cover
+        _raw_path, file_text = _read_contained_file_text(
+            pkg,
+            rel_path,
+            ignore_permission_error=ignore_permission_error,
+        )
+        if _raw_path is None or file_text is None:
+            continue
         included_file = str(abs_path)
-        with open(
-            abs_path, encoding="utf-8", errors="backslashreplace"
-        ) as included_file_handle:
-            included_text = included_file_handle.read()
+        included_text = file_text
         break
     return (included_file, included_text)
 
@@ -1140,6 +1207,7 @@ def _contained_pkg_file(
     rel_path: PackagePath,
     *,
     trusted_install_root: Union[Path, None] = None,
+    ignore_permission_error: bool = True,
 ) -> Union[Path, None]:
     """Return a file's resolved path only if it stays inside the trusted root.
 
@@ -1147,7 +1215,8 @@ def _contained_pkg_file(
     strictly, so it must exist and symlinks are followed before containment is
     checked. A candidate whose resolved path is outside the root, is the root
     itself, or is not a regular file returns `None`. Lookup and path
-    resolution errors also fail closed.
+    resolution errors also fail closed, except that `PermissionError` is
+    propagated when `ignore_permission_error` is `False`.
 
     `rel_path` is assumed to come from the distribution's file inventory;
     this function checks containment, not whether the inventory is authentic.
@@ -1244,6 +1313,10 @@ def _contained_pkg_file(
         if candidate == root or not candidate.is_file():
             return None
         return candidate
+    except PermissionError:
+        if ignore_permission_error:
+            return None
+        raise
     except (OSError, RuntimeError, ValueError):
         return None
 
