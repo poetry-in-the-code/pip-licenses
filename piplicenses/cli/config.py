@@ -45,6 +45,8 @@ E.g.,
 
 # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
 # should just bridge this import
+# ADDED in v6.0.3
+import warnings
 from collections.abc import Iterable
 from dataclasses import (
     dataclass,
@@ -64,7 +66,7 @@ from typing import (
 
 from . import (
     LEGACY_TOKEN,
-    __pkgname__,  # noqa: F401 -- Re-export as part of data API
+    __pkgname__,  # noqa: F401 -- Re-export as part of data API  # skipcq:
     __version__,
     sys,
 )
@@ -82,10 +84,6 @@ from .pseudo_choices import (
     FromArg,
     OrderArg,
 )
-
-if "6.1" in __version__:  # pragma: no cover
-    import warnings
-
 
 NullableStr = Union[str, None]
 """Explicitly required (e.g., not optional) value of type string, but can be set to None.
@@ -268,10 +266,11 @@ def _parse_serialized(value: str) -> set[str]:
 
     - If LEGACY_TOKEN is present, split on unescaped LEGACY_TOKEN using
       _split_legacy_tokens, strip each token, and discard empty tokens.
-      (This matches the original behavior where empty fields are discarded
-      when the overall value contains LEGACY_TOKEN.)
+      This matches the original behavior where empty fields are discarded
+      when the overall value contains LEGACY_TOKEN. Then return the unordered
+      set of each of the remaining unique tokens (e.g., inherent de-duplicating).
 
-    - If LEGACY_TOKEN is not present, return a single-element list with the
+    - If LEGACY_TOKEN is not present, return a single-element set with the
       stripped string (even if empty).
 
     Examples:
@@ -449,6 +448,24 @@ def _serialize_to_semi_str(value: Iterable[str]) -> str:
     >>>
 
     >>> _serialize_to_semi_str({" leading"}) == 'leading'
+    True
+    >>>
+
+    >>> _serialize_to_semi_str({"trailing "}) == 'trailing'
+    True
+    >>>
+
+    >>> for complex_case, expected_form in [
+    ...     (" leading then trailing ", 'leading then trailing'),
+    ...     (" 'leading then trailing (quoted)' ", "'leading then trailing (quoted)'"),
+    ...     (" unquoted 'leading then trailing' ", "unquoted 'leading then trailing'"),
+    ...     ("' 'leading then trailing' ", "' 'leading then trailing'"),
+    ... ]:
+    ...     _serialize_to_semi_str({complex_case}) == expected_form
+    ...
+    True
+    True
+    True
     True
     >>>
 
@@ -1334,17 +1351,13 @@ class Configuration(argparse.Namespace):
         # DEPRECIATED in v6.0.1; use allow_only instead.
         @property
         def allow_only_str(self) -> str:
-            if "6.0.0" not in __version__:  # pragma: no cover
-                # e.g., target 6.0.1
-                import warnings
-
-                warnings.warn(
-                    "WILL BE DEPRECIATED in v6.1; use allow_only instead. "
-                    "This will be an error in the future. See "
-                    "[GHI-349](https://github.com/poetry-in-the-code/"
-                    "pip-licenses/issues/349)",
-                    stacklevel=2,
-                )
+            warnings.warn(
+                "WILL BE DEPRECIATED in v6.1; use allow_only instead. "
+                "This will be an error in the future. See "
+                "[GHI-349](https://github.com/poetry-in-the-code/"
+                "pip-licenses/issues/349)",
+                stacklevel=2,
+            )
             return self._serialize_to_semi_str(self.allow_only or None)
 
         # DEPRECIATED in v6.0.1; use allow_only instead.
@@ -1352,56 +1365,42 @@ class Configuration(argparse.Namespace):
         def allow_only_str(
             self, value: Union[Iterable[str], str, None]
         ) -> None:
-            if "6.0.0" not in __version__:  # pragma: no cover
-                # e.g., target 6.0.1
-                import warnings
-
-                warnings.warn(
-                    "WILL BE DEPRECIATED in v6.1; use allow_only instead. "
-                    "This will be an error in the future. See "
-                    "[GHI-349](https://github.com/poetry-in-the-code/"
-                    "pip-licenses/issues/349)",
-                    stacklevel=2,
-                )
+            warnings.warn(
+                "WILL BE DEPRECIATED in v6.1; use allow_only instead. "
+                "This will be an error in the future. See "
+                "[GHI-349](https://github.com/poetry-in-the-code/"
+                "pip-licenses/issues/349)",
+                stacklevel=2,
+            )
             self.allow_only = self._normalize_to_set(value)
 
         # DEPRECIATED in v6.0.1; use fail_on instead.
         @property
         def fail_on_str(self) -> str:
-            if "6.0.0" not in __version__:  # pragma: no cover
-                # e.g., target 6.0.1
-                import warnings
-
-                warnings.warn(
-                    "WILL BE DEPRECIATED in v6.1; use fail_on instead. "
-                    "This will be an error in the future. See "
-                    "[GHI-349](https://github.com/poetry-in-the-code/"
-                    "pip-licenses/issues/349)",
-                    stacklevel=2,
-                )
+            warnings.warn(
+                "WILL BE DEPRECIATED in v6.1; use fail_on instead. "
+                "This will be an error in the future. See "
+                "[GHI-349](https://github.com/poetry-in-the-code/"
+                "pip-licenses/issues/349)",
+                stacklevel=2,
+            )
             return self._serialize_to_semi_str(self.fail_on or None)
 
         # DEPRECIATED in v6.0.1; use fail_on instead.
         @fail_on_str.setter
         def fail_on_str(self, value: Union[Iterable[str], str, None]) -> None:
-            if "6.0.0" not in __version__:  # pragma: no cover
-                # e.g., target 6.0.1
-                import warnings
-
-                warnings.warn(
-                    "WILL BE DEPRECIATED in v6.1; use fail_on instead. "
-                    "This will be an error in the future. See "
-                    "[GHI-349](https://github.com/poetry-in-the-code/"
-                    "pip-licenses/issues/349)",
-                    stacklevel=2,
-                )
+            warnings.warn(
+                "WILL BE DEPRECIATED in v6.1; use fail_on instead. "
+                "This will be an error in the future. See "
+                "[GHI-349](https://github.com/poetry-in-the-code/"
+                "pip-licenses/issues/349)",
+                stacklevel=2,
+            )
             self.fail_on = self._normalize_to_set(value)
 
         @property  # type: ignore[no-redef]
         def no_version(self) -> bool:
             """DEPRECIATED in v6.1; use without_versions instead."""
-            import warnings
-
             warnings.warn(
                 "WILL BE DEPRECIATED in v6.1; use without_versions instead. "
                 "This will be an error in the future. See "
@@ -1415,8 +1414,6 @@ class Configuration(argparse.Namespace):
         @no_version.setter
         def no_version(self, value: Union[bool, None]) -> None:
             """DEPRECIATED in v6.1; use without_versions instead."""
-            import warnings
-
             warnings.warn(
                 "WILL BE DEPRECIATED in v6.1; use without_versions instead. "
                 "This will be an error in the future. See "
@@ -1430,8 +1427,6 @@ class Configuration(argparse.Namespace):
         @property  # type: ignore[no-redef]
         def with_system(self) -> bool:
             """DEPRECIATED in v6.0; use include_from_system instead."""
-            import warnings
-
             warnings.warn(
                 "DEPRECIATED in v6.0; use include_from_system instead. "
                 "This will be an error in the future. See "
@@ -1445,8 +1440,6 @@ class Configuration(argparse.Namespace):
         @with_system.setter
         def with_system(self, value: Union[bool, None]) -> None:
             """DEPRECIATED in v6.0; use include_from_system instead."""
-            import warnings
-
             warnings.warn(
                 "DEPRECIATED in v6.0; use include_from_system instead. "
                 "This will be an error in the future. See "
@@ -1521,11 +1514,6 @@ class Configuration(argparse.Namespace):
             self.with_description = value is True
 
 
-CustomNamespace = Configuration
-"""DEPRECIATED in v6.0; use piplicenses.cli.config.Configuration instead."""
-
-
 __all__ = [
     """Configuration""",
-    """CustomNamespace""",  # DEPRECIATED in v6.0+
 ]

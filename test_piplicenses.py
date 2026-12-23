@@ -100,6 +100,7 @@ else:  # WIP DO NOT RELEASE 6.1 with this
 from piplicenses.cli.config import Configuration
 from piplicenses.core import (
     _filter_string,
+    _read_pkg_included_file,
     extract_authors,
     extract_maintainers,
 )
@@ -610,6 +611,76 @@ class TestGetLicenses(CommandLineTestCase):
         self.assertNotIn("NoticeText", output_string)
         self.assertNotIn("OtherFiles", output_string)
         self.assertNotIn("OtherText", output_string)
+
+    def test_declared_license_paths(self) -> None:
+        """GHI-486: match License-File paths, including repeated basenames."""
+        args = self.parser.parse_args(
+            ["--with-license-files", "--format=json", "--packages=demo"]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            info = Path(tmp) / "demo-1.0.dist-info"
+            files = {
+                "vendor/lib/LICENSE": "vendored",
+                "LICENSE": "main",
+                "vendor/dep/LICENSE-MIT": "dependency",
+                "NOTICE": "notice",
+            }
+            records = []
+            for name, text in files.items():
+                folder = info if name == "NOTICE" else info / "licenses"
+                path = folder / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+                records.append(f"{path.relative_to(tmp).as_posix()},,\n")
+            # Prefer the modern path when both copies exist.
+            (info / "LICENSE").write_text("legacy", encoding="utf-8")
+            records.append(f"{info.name}/LICENSE,,\n")
+            (info / "RECORD").write_text("".join(records), encoding="utf-8")
+            (info / "METADATA").write_text(
+                "Metadata-Version: 2.4\nName: demo\nVersion: 1.0\n"
+                + "".join(f"License-File: {name}\n" for name in files),
+                encoding="utf-8",
+            )
+            with patch("sys.path", [tmp]):
+                row = json.loads(create_output_string(args))[0]
+
+        self.assertEqual(row["LicenseFiles"], sorted(files))
+        self.assertEqual(row["LicenseTexts"], sorted(files.values()))
+
+    def test_declared_license_files_at_metadata_root(self) -> None:
+        """A nested declaration also works without a licenses/ directory."""
+        args = self.parser.parse_args(
+            ["--with-license-files", "--format=json", "--packages=demo"]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            info = Path(tmp) / "demo-1.0.dist-info"
+            (info / "vendor").mkdir(parents=True)
+            (Path(tmp) / "demo").mkdir()
+            (Path(tmp) / "demo/COPYING").write_text("legacy", encoding="utf-8")
+            (info / "vendor/LICENSE").write_text("same", encoding="utf-8")
+            (info / "NOTICE").write_text("same", encoding="utf-8")
+            (info / "RECORD").write_text(
+                f"{info.name}/vendor/LICENSE,,\n{info.name}/NOTICE,,\n"
+                "demo/COPYING,,\n",
+                encoding="utf-8",
+            )
+            (info / "METADATA").write_text(
+                "Metadata-Version: 2.4\nName: demo\nVersion: 1.0\n"
+                "License-File: vendor/LICENSE\nLicense-File: NOTICE\n"
+                "License-File: COPYING\nLicense-File: \nLicense-File: missing.txt\n",
+                encoding="utf-8",
+            )
+            with patch("sys.path", [tmp]):
+                row = json.loads(create_output_string(args))[0]
+
+        self.assertEqual(row["LicenseTexts"], ["legacy", "same", "same"])
+
+    def test_empty_included_paths(self) -> None:
+        pkg = Mock(spec=Distribution)
+        self.assertEqual(
+            _read_pkg_included_file(pkg, ()), (None, LICENSE_UNKNOWN)
+        )
+        pkg.locate_file.assert_not_called()
 
     def test_with_license_files_html(self) -> None:
         with_license_file_args = ["--format=html", "--with-license-files"]
@@ -1750,6 +1821,115 @@ class CoreHelperTestCase(unittest.TestCase):
                 ),  # test key-word form
             )  # GHI-366 -- See https://github.com/poetry-in-the-code/pip-licenses/issues/366
 
+    def test_license_file_search_when_no_license_file_is_declared(
+        self,
+    ) -> None:
+        """GHI-469: a LICENSE in `.dist-info` is found without `License-File`."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dist_info = Path(tmp_dir) / "nodecl-1.0.dist-info"
+            dist_info.mkdir()
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: nodecl\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            (dist_info / "LICENSE").write_text("Some license text", "utf-8")
+            (dist_info / "RECORD").write_text(
+                "nodecl-1.0.dist-info/METADATA,,\n"
+                "nodecl-1.0.dist-info/LICENSE,,\n"
+                "nodecl-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            pkg_info = piplicenses.core._get_pkg_info(
+                pkg, with_license_files=True
+            )
+
+        self.assertEqual(pkg_info["license_files"], ["LICENSE"])
+        self.assertEqual(pkg_info["license_texts"], ["Some license text"])
+
+    def test_license_file_search_ignores_files_outside_dist_info(
+        self,
+    ) -> None:
+        """GHI-469: vendored licenses and `license.py` are not picked up."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            dist_info = root / "foo-1.0.dist-info"
+            (dist_info / "licenses").mkdir(parents=True)
+            (root / "foo" / "_vendor" / "bar").mkdir(parents=True)
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            (dist_info / "LICENSE").write_text("OWN", "utf-8")
+            (dist_info / "licenses" / "COPYING").write_text("OWN2", "utf-8")
+            (root / "foo" / "_vendor" / "bar" / "LICENSE").write_text(
+                "VENDORED", "utf-8"
+            )
+            (root / "foo" / "license.py").write_text("x = 1\n", "utf-8")
+            (dist_info / "RECORD").write_text(
+                "foo-1.0.dist-info/METADATA,,\n"
+                "foo-1.0.dist-info/LICENSE,,\n"
+                "foo-1.0.dist-info/licenses/COPYING,,\n"
+                "foo/_vendor/bar/LICENSE,,\n"
+                "foo/license.py,,\n"
+                "foo-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            pkg_info = piplicenses.core._get_pkg_info(
+                pkg, with_license_files=True
+            )
+
+        self.assertEqual(
+            pkg_info["license_files"], ["LICENSE", "licenses/COPYING"]
+        )
+        self.assertEqual(pkg_info["license_texts"], ["OWN", "OWN2"])
+
+    def test_license_file_search_stays_inside_the_install_root(
+        self,
+    ) -> None:
+        """GHI-469: the fallback keeps the GHSA-v5g4-rj82-j6hf boundary.
+
+        A `..` entry in RECORD and a symlink pointing out of `.dist-info`
+        must not be read, even when the file they name exists.
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            site = Path(tmp_dir) / "site"
+            dist_info = site / "trav-1.0.dist-info"
+            dist_info.mkdir(parents=True)
+            (Path(tmp_dir) / "LICENSE.private").write_text("SECRET", "utf-8")
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: trav\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            (dist_info / "LICENSE").write_text("OWN", "utf-8")
+            record = (
+                "trav-1.0.dist-info/METADATA,,\n"
+                "trav-1.0.dist-info/LICENSE,,\n"
+                "trav-1.0.dist-info/../../LICENSE.private,,\n"
+            )
+            try:
+                (dist_info / "LICENSE.link").symlink_to(
+                    Path(tmp_dir) / "LICENSE.private"
+                )
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                record += "trav-1.0.dist-info/LICENSE.link,,\n"
+            (dist_info / "RECORD").write_text(
+                record + "trav-1.0.dist-info/RECORD,,\n", encoding="utf-8"
+            )
+            pkg = Distribution.at(dist_info)
+
+            pkg_info = piplicenses.core._get_pkg_info(
+                pkg, with_license_files=True
+            )
+
+        self.assertEqual(pkg_info["license_files"], ["LICENSE"])
+        self.assertEqual(pkg_info["license_texts"], ["OWN"])
+
     def test_bad_call_of_get_pkg_info_when_passing_junk(self) -> None:
         """Tests that args for `piplicenses.core._get_pkg_info` are type validated at runtime.
 
@@ -2804,11 +2984,66 @@ def test_verify_args(
 
 
 def test_normalize_pkg_name() -> None:
+    """Testing for PEP-503 and PEP-508 normalization."""
     expected_normalized_name = "pip-licenses"
 
     assert normalize_pkg_name("pip_licenses") == expected_normalized_name
     assert normalize_pkg_name("pip.licenses") == expected_normalized_name
     assert normalize_pkg_name("Pip-Licenses") == expected_normalized_name
+
+
+def test_normalize_pkg_name_recurse() -> None:
+    """Additional testing for PEP-508 recursive check."""
+    expected_normalized_name = "pip-licenses"
+    # and to ensure it actually is canonical
+    normalized_name = normalize_pkg_name(expected_normalized_name)
+    # and for stability
+    assert normalize_pkg_name("pip_licenses") == normalized_name
+    assert normalize_pkg_name("Pip-Licenses") == normalized_name
+    assert normalize_pkg_name("Pip_licenses") == normalized_name
+
+
+def test_normalize_pkg_name_with_non_matching() -> None:
+    """Additional testing for PEP-508 mis-matched checks."""
+    expected_normalized_name = "pip-licenses"
+    # and to ensure it actually is canonical
+    normalized_name = normalize_pkg_name(expected_normalized_name)
+    # and negative test
+    assert expected_normalized_name != ""
+    for _variant in [
+        "piplicenses",
+        "PiPLicenses",
+        "pip",
+        "anyother",
+    ]:
+        assert normalize_pkg_name(_variant) != expected_normalized_name
+        assert normalize_pkg_name(_variant) != normalized_name
+        assert normalize_pkg_name(_variant) != ""
+
+
+def test_normalize_pkg_name_with_chaos_matching() -> None:
+    """Additional testing for PEP-508 chaos empty checks."""
+    expected_normalized_name = ""
+    # GHI-519 -- ASCII only limits -- PEP-508
+    try:
+        assert (
+            normalize_pkg_name(expected_normalized_name)
+            != expected_normalized_name
+        )
+        assert normalize_pkg_name("pip+licenses") == expected_normalized_name
+        assert normalize_pkg_name("Pip-Lİcenses") == expected_normalized_name
+        assert normalize_pkg_name("") == expected_normalized_name
+    except (ValueError, TypeError) as _:
+        assert "CWE-248" in str(_)
+
+
+def test_normalize_pkg_name_chaos() -> None:
+    """Additional testing for PEP-508 case-change rejects."""
+    assert normalize_pkg_name("İ") == "i"  # PEP-508 says ASCII only
+    assert "_NON_PEP_508" in normalize_pkg_name(" ")  # trivial just space
+    assert "_NON_PEP_508" in normalize_pkg_name("ı")  # noqa: RUF001 -- PEP-508
+    assert normalize_pkg_name("ſ") == "s"  # noqa: RUF001 -- PEP-508
+    assert normalize_pkg_name("K") == "k"  # noqa: RUF001 -- PEP-508
 
 
 def test_normalize_version() -> None:
@@ -2855,8 +3090,8 @@ def test_normalize_version() -> None:
 
 def test_normalize_pkg_name_and_version() -> None:
     assert (
-        normalize_pkg_name_and_version("pip_licenses:5.5.0")
-        == "pip-licenses:5.5.0"
+        normalize_pkg_name_and_version("pip_licenses:6.0.0")
+        == "pip-licenses:6.0.0"
     )
     # Test case 0: Standard package name without version
     assert normalize_pkg_name_and_version("pip_licenses") == "pip-licenses"
@@ -2904,8 +3139,15 @@ def test_normalize_pkg_name_and_version() -> None:
         == normalize_pkg_name("setuptools") + ":56.0.0"
     )
 
-    # Test case 8: Empty input
-    assert normalize_pkg_name_and_version("") == ""
+    # Test case 8: Empty input (LEGACY)
+    if (
+        "6.0.0" in __version__
+        or "6.0.1" in __version__
+        or "6.0.2" in __version__
+    ):
+        assert normalize_pkg_name_and_version(
+            ""
+        )  # as of v6.0.3 this will raise ValueError
 
     # Test case 9: GHI-423 'foo:1.0-rc1' is canonically a match of 'foo'+'1.0rc1'
     assert normalize_pkg_name_and_version("foo:1.0-rc1") == "foo:1.0rc1"

@@ -64,7 +64,6 @@ from ._mutually_exclusive_toggle import (
 from .config import (
     DEFAULT_PYTHON,
     Configuration,
-    CustomNamespace,  # noqa: F401 -- to be deprecated in v6
 )
 
 # if TYPE_CHECKING:
