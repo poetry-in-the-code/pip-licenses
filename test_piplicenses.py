@@ -2155,10 +2155,11 @@ class CoreHelperTestCase(unittest.TestCase):
                 "builtins.open",
                 side_effect=self._deny_open_for({unreadable}),
             ):
-                with self.assertRaises(PermissionError):
+                with self.assertRaises(PermissionError) as error:
                     _read_pkg_included_file(
                         pkg, [unreadable_rel, readable_rel]
                     )
+                self.assertEqual(error.exception.filename, str(unreadable_rel))
 
                 self.assertEqual(
                     _read_pkg_included_file(
@@ -2289,6 +2290,45 @@ class CoreHelperTestCase(unittest.TestCase):
                         pkg, rel_path, ignore_permission_error=False
                     )
 
+    def test_included_file_reader_keeps_empty_file_and_rejects_broken_symlink(
+        self,
+    ) -> None:
+        """Empty license contents stay distinct from a missing or broken path."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dist_info = Path(tmp_dir) / "empty-1.0.dist-info"
+            dist_info.mkdir()
+            empty_file = dist_info / "LICENSE"
+            empty_file.write_text("", encoding="utf-8")
+            broken_link = dist_info / "COPYING"
+            try:
+                broken_link.symlink_to(dist_info / "missing")
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlinks are unavailable: {exc}")
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.4\nName: empty\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            (dist_info / "RECORD").write_text(
+                "empty-1.0.dist-info/METADATA,,\n"
+                "empty-1.0.dist-info/LICENSE,,\n"
+                "empty-1.0.dist-info/COPYING,,\n"
+                "empty-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            self.assertEqual(
+                _read_pkg_included_file(
+                    pkg,
+                    [
+                        PackagePath("empty-1.0.dist-info/COPYING"),
+                        PackagePath("empty-1.0.dist-info/LICENSE"),
+                    ],
+                    ignore_permission_error=True,
+                ),
+                (str(empty_file.resolve()), ""),
+            )
+
     def test_declared_license_file_resolution_permission_error_propagates(
         self,
     ) -> None:
@@ -2326,10 +2366,14 @@ class CoreHelperTestCase(unittest.TestCase):
                         pkg, PackagePath("res-1.0.dist-info/licenses/NOTICE")
                     )
                 )
-                with self.assertRaises(PermissionError):
+                with self.assertRaises(PermissionError) as error:
                     piplicenses.core._get_pkg_info(
                         pkg, with_license_files=True
                     )
+                self.assertEqual(
+                    error.exception.filename,
+                    "res-1.0.dist-info/licenses/NOTICE",
+                )
 
     def test_other_files_skip_unreadable_and_stay_paired(self) -> None:
         """GHI-526: with_other_files keeps other_files and other_texts aligned."""

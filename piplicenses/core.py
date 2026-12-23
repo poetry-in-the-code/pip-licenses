@@ -450,23 +450,24 @@ def _read_contained_file_text(
     Enforces package containment via :func:`_contained_pkg_file` and checks
     readability with :func:`os.access` before opening the file. Returns
     ``(None, None)`` when the path is missing, uncontained, or unreadable with
-    ``ignore_permission_error=True``; otherwise propagates
-    ``PermissionError``.
+    `ignore_permission_error=True`; otherwise propagates `PermissionError`.
     """
-    abs_path = _contained_pkg_file(
-        pkg,
-        rel_path,
-        trusted_install_root=trusted_install_root,
-        ignore_permission_error=ignore_permission_error,
-    )
-    if abs_path is None:
-        return (None, None)
     try:
+        abs_path = _contained_pkg_file(
+            pkg,
+            rel_path,
+            trusted_install_root=trusted_install_root,
+            ignore_permission_error=ignore_permission_error,
+        )
+        if not abs_path:
+            return (None, None)
         return (abs_path, _read_readable_file_text(abs_path))
-    except PermissionError:
+    except PermissionError as cause:
         if ignore_permission_error:
             return (None, None)
-        raise
+        raise PermissionError(
+            cause.errno, cause.strerror, str(rel_path)
+        ) from cause
 
 
 def _get_pkg_included_file(
@@ -503,9 +504,9 @@ def _read_pkg_included_file(
 ) -> tuple[Union[str, None], str]:
     """Read the first available file among the matching package paths.
 
-    When ``ignore_permission_error`` is ``True``, unreadable files are skipped
-    and searching continues. When ``False`` (the default), ``PermissionError``
-    is propagated.
+    When `ignore_permission_error` is `True`, unreadable files are skipped and
+    searching can continue. When `False` (the default), `PermissionError` is
+    propagated.
     """
     included_file = None
     included_text = LICENSE_UNKNOWN
