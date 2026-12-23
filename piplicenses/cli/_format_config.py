@@ -33,6 +33,10 @@ See [GHI-375](https://github.com/poetry-in-the-code/pip-licenses/issues/375) for
 PROTOTYPE; This component will move to a pip-licenses.config.??? in the future!
 Do not rely on this component prior to v6.2;
 see [GHI-375](https://github.com/poetry-in-the-code/pip-licenses/issues/81) for integration details.
+
+Not part of the public API.
+
+To be further documented before v6.2.0.
 """
 
 from enum import (

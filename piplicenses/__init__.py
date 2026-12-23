@@ -53,7 +53,7 @@ from .tomli_bridge import tomllib  # noqa: F401  -- used by load_config_from_fil
 
 # Must declare this ASAP as most other component will re-import it
 __pkgname__ = "pip-licenses"  # expose package name with a dash (but canonicalized will ignore dash)
-__version__ = "6.0.3rc2"  # (PEP-440 version)
+__version__ = "6.0.3"  # (PEP-440 version)
 # Rationale: Try to declare these early too,
 #   as most other component will also re-import this from the package scope
 #   this keeps the .constants package internal and somewhat hidden for now
@@ -76,6 +76,7 @@ from .constants import (
     LICENSE_EXPRESSION_TOKEN_PATTERN,  # noqa: F401 -- (used by piplicenses._license_expressions)
     LICENSE_UNKNOWN,  # noqa: F401 -- Re-export as part of API
     PATTERN_DELIMITER,
+    PEP508_NAME_PATTERN,  # Re-export as part of API
     PEP735_URL_KEY,  # noqa: F401 -- Re-export as part of API
     # placeholder for future PEP constants
     SUMMARY_FIELD_NAMES,  # noqa: F401 -- (used by piplicenses.output.tables)
@@ -98,9 +99,25 @@ from .sorting import (
 )
 
 
+def _approximate_normal_pkg_name(non_pep_name: str) -> str:
+    """Lossy approximation of non-PEP-508 pkg names.
+
+    PEP-503 normalized.  May be removed after v6.1+
+    """
+    if not non_pep_name:  # pragma: no cover
+        raise ValueError("This is a CWE-248.")  # invalid name reached us
+    import unicodedata
+
+    normalized = unicodedata.normalize("NFKD", non_pep_name)
+    ascii_text = normalized.encode("ascii", "ignore").decode("ascii")
+    aprox_name = re.sub(r"[^A-Za-z0-9]+", "-", ascii_text).strip("-")
+    return PATTERN_DELIMITER.sub("-", aprox_name).lower().strip()
+
+
 def normalize_pkg_name(pkg_name: str) -> str:
     """Return normalized name according to PEP specification
 
+    See here: https://peps.python.org/pep-0508/#names
     See here: https://peps.python.org/pep-0503/#normalized-names
 
     Args:
@@ -109,8 +126,32 @@ def normalize_pkg_name(pkg_name: str) -> str:
 
     Returns:
         normalized package name
+
+    Raises:
+        ValueError: when name cannot be normalized in a useful way.
+        TypeError: when given abnormal junk input.
+
     """
-    return PATTERN_DELIMITER.sub("-", pkg_name).lower().strip()
+    _match = PEP508_NAME_PATTERN.match(pkg_name) if pkg_name else None
+    if not _match:
+        _fallback_stub = _approximate_normal_pkg_name(pkg_name or "")
+        if not _fallback_stub:
+            _last_resort_stem: str = f"{pkg_name!r}"  # can raise type errors
+            # should avoid both collisions and valid matches
+            return f"_NON_PEP_508_NAME_{hash(_last_resort_stem)}"
+        _match = PEP508_NAME_PATTERN.match(_fallback_stub) or None
+        # and re-check boundary state:
+        if not _match:  # pragma: no cover
+            # See [CWE-248](https://cwe.mitre.org/data/definitions/248.html)
+            # raise the alarm the caller may have a BUG (this is a boundary)
+            raise ValueError(
+                "[CWE-248] {pkg_name!r} could not be "
+                "normalized as PEP-508 compliant.",
+            )  # invalid name reached us
+    # matches should be reasonably ASCII alphanumeric here...
+    # caveat: non-falsey match, with fasley `name` group is same as empty match
+    norm_pkg_name: str = _match.group("name") or ""
+    return PATTERN_DELIMITER.sub("-", norm_pkg_name).lower().strip()
 
 
 def normalize_version(version_string: Union[str, None]) -> str:
@@ -161,17 +202,31 @@ def normalize_version(version_string: Union[str, None]) -> str:
     return normalized_version
 
 
-def normalize_pkg_name_and_version(pkg_name_version: str) -> str:
+def normalize_pkg_name_and_version(
+    pkg_name_version: str,
+    *,
+    relaxed: bool = bool(
+        "6.0." in __version__,
+    ),  # WILL become strict default in 6.1+
+) -> str:
     """Return normalized name according to PEP specification
+
+    Prior to version v6.0.3 this only normalized according to PEP-503.
+    This now also normalizes according to PEP-508.
 
     Args:
         pkg_name_version: Package name optionally include version
+        relaxed: (optional, keyword-only) Relaxes the PEP-508 to ignore surrounding spaces.
 
     Returns:
         normalized package name and version
     """
     pkg_name, sep, version = pkg_name_version.partition(":")
-    return normalize_pkg_name(pkg_name) + sep + normalize_version(version)
+    return (
+        normalize_pkg_name(pkg_name.strip(" ") if relaxed else pkg_name)
+        + sep
+        + normalize_version(version)
+    )
 
 
 def deduplicate_and_normalize(

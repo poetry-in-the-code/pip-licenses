@@ -29,7 +29,9 @@
 """
 pip-licenses.output.tables
 
-To be documented.
+Not part of the public API.
+
+To be further documented before v6.2.0.
 """
 
 from collections import Counter
@@ -78,12 +80,59 @@ from ._prettytable_bridge import (
     HRuleStyle,
     PrettyTable,
 )
+from ._sanitize import sanitize_for_format  # ADDED in v6.0.3
 
 
 def factory_styled_table_with_args(
     args: Configuration,
     output_fields: Union[SetLike, Sequence[str]] = DEFAULT_OUTPUT_FIELDS,
 ) -> PrettyTable:
+    """Create an empty table configured for the requested output format.
+
+    The table's field names are set to `output_fields`. The function applies
+    shared settings (left alignment and headers), then configures the table or
+    selects a specialized table class based on `args.format_`.
+
+    Formats with a visible border are Markdown, reStructuredText (RST),
+    Confluence, and JSON. Markdown uses header-only horizontal rules; RST uses
+    rules between all rows; Confluence disables horizontal rules. JSON, CSV,
+    JSON License Finder, and plain-vertical output use their respective
+    specialized table classes.
+
+    Args:
+        args: Configuration object. Its `format_` attribute selects the
+            output format.
+        output_fields: Ordered field names for the table. Prefer a sequence:
+            an unordered set may produce inconsistent column order.
+
+    Returns:
+        An empty `PrettyTable` configured for the selected format. Depending
+        on `args.format_`, the returned object may be a specialized subclass.
+
+    Doctests:
+        These examples assume `FormatArg`, `HRuleStyle`, and this function
+        are available in the module namespace.
+
+        >>> from types import SimpleNamespace
+        >>> fields = ("name", "version")
+        >>> table = factory_styled_table_with_args(
+        ...     SimpleNamespace(format_=FormatArg.MARKDOWN), fields
+        ... )
+        >>> list(table.field_names)
+        ['name', 'version']
+        >>> table.border
+        True
+        >>> table.hrules == HRuleStyle.HEADER
+        True
+
+        >>> table = factory_styled_table_with_args(
+        ...     SimpleNamespace(format_=FormatArg.CSV), fields
+        ... )
+        >>> type(table).__name__
+        'CSVPrettyTable'
+        >>> list(table.field_names)
+        ['name', 'version']
+    """
     table = PrettyTable()
     table.field_names = output_fields  # type: ignore[assignment]
     table.align = "l"  # type: ignore[assignment]
@@ -266,13 +315,59 @@ def _is_legacy_license_scalar_field(field: str) -> bool:
 def _format_legacy_license_scalar_field(field: str, pkg: _PackageInfo) -> str:
     """Format a singular v6.0 license field from its legacy scalar.
 
+    A package without a license file has no legacy scalar in `pkg`
+    (unknown values are dropped before output), so a missing or empty
+    value falls back to `LICENSE_UNKNOWN` instead of raising KeyError.
+
     WILL be REMOVED in v6.1+
     """
-    return cast(str, pkg[FIELDS_TO_METADATA_KEYS[field]])
+    return cast(
+        str,
+        pkg.get(FIELDS_TO_METADATA_KEYS[field], LICENSE_UNKNOWN)
+        or LICENSE_UNKNOWN,
+    )
+
+
+def _format_table_guards_for_value(
+    config: Configuration,
+    raw_value: Union[str, list[str], dict[str, Union[str, list[str], None]]],
+    *,
+    dynamic_value_form: Union[list[str], None] = None,
+) -> str:
+    """Handle guarding against trivial table smuggling.
+
+    just because this function returns it, does NOT make a particular output safe,
+    This is just a best-effort attempt to keep the table aligned.
+
+    Not part of public API. It is likely this function and its helpers will merge with
+    `piplicenses.output._sanitation` in the future.
+
+    """
+    _value_as_list: list[str] = dynamic_value_form or []
+    if config.format_ in (
+        FormatArg.MARKDOWN,
+        FormatArg.RST,
+        FormatArg.CONFLUENCE,
+        # may insert other future format sanitation support around here ...
+    ):
+        return sanitize_for_format(
+            raw_value,  # type: ignore[arg-type]
+            format_=config.format_,  # experimental
+        )
+    else:  # otherwise...
+        if not isinstance(raw_value, str):
+            return sanitize_for_format(
+                _value_as_list,  # type: ignore[arg-type]
+                format_=FormatArg.PLAIN,  # experimental (may consider default of None in future)
+            )
+        return sanitize_for_format(
+            cast(str, raw_value),
+            format_=FormatArg.PLAIN,
+        )
 
 
 def _format_dynamic_field_value(
-    args: Configuration,
+    config: Configuration,
     field: str,  # See [GHI-360](https://github.com/poetry-in-the-code/pip-licenses/issues/360)
     value: Union[str, list[str], dict[str, Union[str, list[str], None]]],
 ) -> Union[str, list[str]]:
@@ -288,30 +383,32 @@ def _format_dynamic_field_value(
             value=cast(Iterator[str], [*value]),
         ),
     )
-    if args.format_ is FormatArg.HTML:
+    if config.format_ is FormatArg.HTML:
         return wrap_ul(_value_as_list)
-    if args.format_ in (
+    if config.format_ in (
         FormatArg.JSON,
         FormatArg.PLAIN_VERTICAL,
     ):  # Prototype
         return _value_as_list
-    if not isinstance(value, str):
-        return ", ".join(_value_as_list)
-    return cast(str, value)
+    return _format_table_guards_for_value(
+        config,
+        raw_value=value,
+        dynamic_value_form=_value_as_list,
+    )
 
 
 def _format_mapped_metadata_field(
-    args: Configuration, field: str, pkg: _PackageInfo
+    config: Configuration, field: str, pkg: _PackageInfo
 ) -> Union[str, list[str]]:
     """Format a field through FIELDS_TO_METADATA_KEYS.
 
     Fields that are not mapped, missing from `pkg` or empty become
     `LICENSE_UNKNOWN`.
     """
-    if not args or not field:
+    if not config or not field:
         # See [CWE-1287](https://cwe.mitre.org/data/definitions/1287.html)
         # raise the alarm the caller has a BUG
-        raise ValueError("[CWE-1287] field and args may not be Falsey.")
+        raise ValueError("[CWE-1287] field and config may not be Falsey.")
     if (field not in FIELDS_TO_METADATA_KEYS) or (
         FIELDS_TO_METADATA_KEYS[field] not in pkg
     ):  # Unknown value (e.g. custom/future fields)
@@ -320,8 +417,12 @@ def _format_mapped_metadata_field(
     if not value:  # invalid value (e.g. None)
         return LICENSE_UNKNOWN
     if field in DYNAMIC_FIELD_NAMES:
-        return _format_dynamic_field_value(args, field, value)
-    return cast(str, value)
+        return _format_dynamic_field_value(config, field, value)
+    return _format_table_guards_for_value(
+        config,
+        raw_value=cast(str, value),
+        dynamic_value_form=[],
+    )
 
 
 def _format_field(

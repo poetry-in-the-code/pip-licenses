@@ -26,6 +26,8 @@
 # SOFTWARE.
 
 
+from re import ASCII as re_ASCII
+from re import IGNORECASE as re_IGNORECASE
 from re import (
     Pattern,
     compile,
@@ -138,6 +140,22 @@ KNOWN_URL_SUB_KEYS = (
 )
 
 
+# from PEP-508
+PEP508_NAME_PATTERN = compile(
+    r"(?:^(?P<name>[A-Z0-9]|[A-Z0-9][A-Z0-9._-]*[A-Z0-9])\Z)",
+    re_ASCII | re_IGNORECASE,
+)
+"""Core Metadata Spec name normalization pattern (PEP-508).
+
+Spec is here: https://packaging.python.org/en/latest/specifications/name-normalization/#name-format
+
+Source PEPs:
+* See here: https://peps.python.org/pep-0508/#names
+* See-also here: https://peps.python.org/pep-0503/#normalized-names
+"""
+
+
+# from PEP-503
 PATTERN_DELIMITER: Pattern = compile(r"[-_.]+")  # used by normalize_pkg_name
 """See here: https://peps.python.org/pep-0503/#normalized-names"""
 
