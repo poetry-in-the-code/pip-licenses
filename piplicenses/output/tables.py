@@ -79,6 +79,7 @@ from ._prettytable_bridge import (
     PrettyTable,
 )
 from ._sanitize import sanitize_for_format  # ADDED in v6.0.3
+from ._sheet import CSVSheetPrettyTable  # the class
 
 
 def factory_styled_table_with_args(
@@ -115,6 +116,8 @@ def factory_styled_table_with_args(
         table = JsonLicenseFinderTable(table.field_names)
     elif args.format_ == FormatArg.CSV:
         table = CSVPrettyTable(table.field_names)
+    elif args.format_ == FormatArg.CSV_SHEET:
+        table = CSVSheetPrettyTable(table.field_names)
     elif args.format_ == FormatArg.PLAIN_VERTICAL:
         table = PlainVerticalTable(table.field_names)
 

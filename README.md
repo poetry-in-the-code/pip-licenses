@@ -438,6 +438,10 @@ demo$ pip-licenses --format=csv
 
 ```
 
+##### CSV Sheet
+
+When executed with the `--format=csv-sheet` option, the output is the same quoted CSV as `--format=csv`, with one difference: a cell value that starts with `=`, `+`, `-` or `@` (also the full-width forms `＝`, `＋`, `－`, `＠` and other compatibility variants), or with a tab, a carriage return or a line feed, gets a leading apostrophe. Spreadsheet applications (Excel, LibreOffice Calc, Google Sheets) read a leading apostrophe as "keep this as text", so third-party package metadata such as `=HYPERLINK(...)` stays inert instead of being evaluated as a formula. This is provided "AS IS": the apostrophe is a spreadsheet convention, not a guarantee against CWE-77, and the spreadsheet application remains responsible for how it treats cell content. Other CSV readers keep the apostrophe as part of the value, and OWASP notes that Excel can drop it again when the file is saved and reopened. `--format=csv` is unchanged and never modifies cell values, so prefer it for scripted consumers.
+
 ##### Plain Vertical
 
 When executed with the `--format=plain-vertical` option, you can output a simple plain vertical output that is similar to Angular CLI's
