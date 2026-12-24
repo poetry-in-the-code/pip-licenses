@@ -34,7 +34,8 @@ To be documented.
 """
 
 import errno
-import os
+import os  # only for _read_readable_file_text -- should move to bridge import
+import stat  # only for _read_readable_file_text -- should move to bridge import
 import sys
 from collections.abc import (
     Callable,
@@ -426,16 +427,122 @@ METADATA_KEYS: dict[
 }
 
 
-def _read_readable_file_text(abs_path: Path) -> str:
-    """Verify readability via :func:`os.access` and read UTF-8 text."""
-    if not os.access(abs_path, os.R_OK):
+def _is_readable_file(
+    abs_path: Path,
+) -> bool:
+    """Verify readability via filesystem access check.
+
+    This is a separate concern from trust containment, and
+    poses an inherent risk if the given path has not been checked
+    for containment first. This is not intended to be Time-of-check/time-of-use
+    race free.
+
+    See [GHI-526](https://github.com/poetry-in-the-code/pip-licenses/issues/526)
+
+    Not part of the public API. See also: `_get_pkg_included_file`
+
+    [GHI-401] The file is decoded as utf-8 atm. See-also GHI #401
+    """
+    encoding = "utf-8"
+    _can_read: bool = False
+    try:
+        _raise_on_unreadable_file(any_path=abs_path)
+        with (
+            open(
+                abs_path,
+                mode="r",  # noqa: UP015 -- limits blast-radius to reading
+                buffering=-1,  # don't bother with buffer here (not going to read yet anyway)
+                encoding=encoding
+                or "utf-8",  # default fallback is utf-8 for check
+                errors="ignore"
+                if "6.0" in __version__
+                else "strict",  # v6.1 will raise on encoding errors
+                closefd=True,
+            ) as file_handle
+        ):
+            if file_handle is not None:
+                # The intent is to also trigger any filesystem side-effects like last access time.
+                _can_read = True  # file handle will be closed by the with context management
+    except (PermissionError, ValueError) as _:
+        del _  # skipcq: PTC-W0043 - cleanup any error leaks early
+        _can_read = False  # reset to suppress
+    return _can_read
+
+
+def _raise_on_unreadable_file(any_path: Path) -> None:
+    """Verify readability via filesystem access check or raise PermissionError.
+
+    This is only a partial check; it is possible for some filesystems to
+    allow reading without allowing opening/accessing of a file.
+    If the filesystem reports the file is ok for read access then nothing
+    is raised, and this function simply returns.
+
+    See [GHI-526](https://github.com/poetry-in-the-code/pip-licenses/issues/526)
+
+    Not part of the public API. This is not Time-of-check/time-of-use race safe.
+    See also: `_get_pkg_included_file`
+    """
+    if not any_path or not os.access(any_path, os.F_OK ^ os.R_OK):
         raise PermissionError(
-            errno.EACCES, os.strerror(errno.EACCES), str(abs_path)
+            errno.EACCES,
+            os.strerror(errno.EACCES),
+            None,  # but don't leak unverified input
         )
-    with open(
-        abs_path, encoding="utf-8", errors="backslashreplace"
-    ) as file_handle:
-        return file_handle.read()
+
+
+def _read_readable_file_text(
+    abs_path: Path,
+    *,
+    max_bytes: int = 100
+    * 1024
+    * 1024,  # eventually we need to add a user configuration override for this.
+) -> str:
+    """Read a UTF-8 text file, refusing files larger than max_bytes.
+
+    Not atomic. Can still block on reading really nasty stuff;
+    only intended for small to medium regular text files (e.g., like license
+    text files and attribution lists, etc.).
+
+    Not part of the public API. See also: `_get_pkg_included_file`
+
+    [GHI-401] The file is decoded as utf-8 atm. See-also GHI #401
+    """
+    if max_bytes < 0:
+        # eventually should test this
+        raise ValueError("[CWE-1287] argument max_bytes must be non-negative.")
+    buffer_size = min(8192, max(1, max_bytes + 1))
+    encoding = "utf-8"
+    if not _is_readable_file(abs_path):  # see GHI-401
+        raise PermissionError(
+            errno.EACCES,
+            os.strerror(errno.EACCES),
+            None,
+        )
+    try:
+        with open(abs_path, mode="rb", buffering=buffer_size) as file_handle:
+            file_info = os.fstat(file_handle.fileno())
+            if not stat.S_ISREG(file_info.st_mode):  # pragma: no cover
+                raise ValueError("Expected a regular file!")
+            _raw_buffer = file_handle.read(max_bytes + 1)
+    except PermissionError as _cause:  # pragma: no cover
+        # eventually should test this
+        _cause.filename = "<redacted>"
+        _cause.filename2 = None
+        raise PermissionError(
+            errno.EACCES,
+            os.strerror(errno.EACCES),
+            None,
+        ) from _cause
+    except OSError as _abort_flag:  # pragma: no cover
+        del _abort_flag  # skipcq: PTC-W0043 - cleanup any error leaks early
+        raise ValueError("[CWE-212] Underlying host system refused.") from None
+    if len(_raw_buffer) > max_bytes:
+        raise ValueError(
+            "[CWE-789] File exceeds the maximum allowed size"
+        ) from None
+    # Match text mode's usual universal-newline behavior.
+    text = _raw_buffer.decode(encoding, errors="backslashreplace")
+    return text
 
 
 def _read_contained_file_text(
@@ -447,66 +554,100 @@ def _read_contained_file_text(
 ) -> tuple[Union[Path, None], Union[str, None]]:
     """Resolve, validate, and read UTF-8 text from a contained package file.
 
-    Enforces package containment via :func:`_contained_pkg_file` and checks
-    readability with :func:`os.access` before opening the file. Returns
-    ``(None, None)`` when the path is missing, uncontained, or unreadable with
-    ``ignore_permission_error=True``; otherwise propagates
-    ``PermissionError``.
+    Enforces package containment via `_contained_pkg_file` and attempts to
+    read the file if able and returns `(None, None)` when unable. While
+    handling any underlying filesystem errors, the optional keyword option
+    `ignore_permission_error` is used to determine if an error should be
+    suppressed here (when `ignore_permission_error=True`) or otherwise to
+    propagate a filesystem `PermissionError` to the caller instead. By
+    default, filesystem errors are not suppressed.
+
+    When `ignore_permission_error` is `True`, unreadable files are skipped
+    and a search may continue. When `False` (the default), `PermissionError`
+    is propagated to indicate the file system prevented the read of a
+    contained file. Both allow for the caller to determine how to handle the
+    filesystem permissions
+
+    See [GHI-526](https://github.com/poetry-in-the-code/pip-licenses/issues/526)
+
+    Not part of the public API. Contents read from files and returned raw from
+    this internal function should not be automatically considered trusted without
+    further checks. See also: `_get_pkg_included_file`
+
+    Raises:
+        PremissionError: If the underlying filesystem raises for an unreadable input path.
+
     """
-    abs_path = _contained_pkg_file(
-        pkg,
-        rel_path,
-        trusted_install_root=trusted_install_root,
-        ignore_permission_error=ignore_permission_error,
-    )
-    if abs_path is None:
-        return (None, None)
+    if not rel_path or not pkg:  # pragma: no cover
+        # def-in-depth short-circuit
+        return (None, None)  # and early fail-closed
     try:
+        abs_path = _contained_pkg_file(
+            pkg,
+            rel_path,
+            trusted_install_root=trusted_install_root or None,
+        )
+        if not abs_path or not abs_path.is_file():  # pragma: no cover
+            # def-in-depth short-circuit
+            return (None, None)  # and fail-closed
         return (abs_path, _read_readable_file_text(abs_path))
-    except PermissionError:
-        if ignore_permission_error:
-            return (None, None)
-        raise
+    except PermissionError as _cause:
+        if ignore_permission_error is True:
+            del _cause  # skipcq: PTC-W0043 - cleanup any error and suppress
+            return (None, None)  # and fail-closed
+        # otherwise chain and propagate error to caller
+        raise PermissionError(
+            _cause.errno, _cause.strerror, str(rel_path)
+        ) from _cause  # or raise to fail-closed
+    except ValueError as _baton:  # pragma: no cover
+        if ignore_permission_error is True:
+            del _baton  # skipcq: PTC-W0043 - cleanup any error and suppress
+            return (None, None)  # and fail-closed
+        # otherwise chain and propagate error to caller
+        raise PermissionError(
+            errno.EPERM, os.strerror(errno.EPERM), str(rel_path)
+        ) from _baton  # or raise to fail-closed
 
 
 def _get_pkg_included_file(
     pkg: Distribution,
     file_names_rgx: str,
-    *,
-    ignore_permission_error: bool = True,
 ) -> tuple[Union[str, None], str]:
     """
     Attempt to find the package's included file on disk and return the
     tuple (included_file_path, included_file_contents).
 
-    By default, unreadable discovered files (``PermissionError``) are skipped
+    By default, unreadable discovered files (`PermissionError`) are skipped
     so searching continues for the next readable match. Callers reading
-    explicitly declared files should pass ``ignore_permission_error=False``.
+    explicitly declared files should pass `ignore_permission_error=False`.
 
     Dev note: This helper is intended to only take values from
-    `piplicenses.cli._search_config.getRegexForExtraFiles` going forward.
+    `piplicenses.cli._search_config.getRegexForExtraFiles` and properly
+    declared license files going forward.
+    The idea is that the only way to reasonably guess if a file is actually
+    part of a particular package, or not is to set the source of trust to
+    the package metadata (and assume that the system admin (and/or users)
+    has enforced any appropriate environment policies). Beyond the
+    METADATA file, there is no reasonable way for us to attest _why_ a
+    particular file is present, just that it _is_ present.(e.g., even a
+    declared File only tells us vague relevance to project or its license).
+
+    Hint: Project metadata before 2.4 can assume no declared license files.
+    See [Core Metadata Spec](https://packaging.python.org/en/latest/specifications/core-metadata/#license-file-multiple-use)
 
     [GHI-401] The file is decoded as utf-8 atm. See-also GHI #401
     """
     return _read_pkg_included_file(
         pkg,
         _filter_pkg_included_paths(pkg, file_names_rgx),
-        ignore_permission_error=ignore_permission_error,
     )
 
 
 def _read_pkg_included_file(
     pkg: Distribution,
     matched_rel_paths: Iterable[PackagePath],
-    *,
-    ignore_permission_error: bool = False,
 ) -> tuple[Union[str, None], str]:
-    """Read the first available file among the matching package paths.
-
-    When ``ignore_permission_error`` is ``True``, unreadable files are skipped
-    and searching continues. When ``False`` (the default), ``PermissionError``
-    is propagated.
-    """
+    """Read the first available file among the matching package paths."""
     included_file = None
     included_text = LICENSE_UNKNOWN
     for rel_path in matched_rel_paths:
@@ -514,19 +655,23 @@ def _read_pkg_included_file(
         abs_path = _contained_pkg_file(
             pkg,
             rel_path,
-            ignore_permission_error=False,  # fail closed and early
         )
         if not abs_path or not abs_path.is_file():
             continue  # pragma: no cover
-        _raw_path, file_text = _read_contained_file_text(
-            pkg,
-            rel_path,
-            ignore_permission_error=ignore_permission_error,
-        )
-        if _raw_path is None or file_text is None:
-            continue
+        try:
+            _raw_path, file_text = _read_contained_file_text(
+                pkg,
+                rel_path,
+                ignore_permission_error=(not "6.0." in __version__),
+            )
+        except PermissionError:
+            continue  # GHI-526 -- skip on failure
+        if _raw_path is None or (_raw_path != abs_path):  # pragma: no cover
+            # did the same path resolve? Or did it lose the read-race?
+            continue  # otherwise skip
+        # otherwise select for return
         included_file = str(abs_path)
-        included_text = file_text
+        included_text = file_text or LICENSE_UNKNOWN
         break
     return (included_file, included_text)
 
@@ -1207,7 +1352,6 @@ def _contained_pkg_file(
     rel_path: PackagePath,
     *,
     trusted_install_root: Union[Path, None] = None,
-    ignore_permission_error: bool = True,
 ) -> Union[Path, None]:
     """Return a file's resolved path only if it stays inside the trusted root.
 
@@ -1313,11 +1457,12 @@ def _contained_pkg_file(
         if candidate == root or not candidate.is_file():
             return None
         return candidate
-    except PermissionError:
-        if ignore_permission_error:
-            return None
-        raise
-    except (OSError, RuntimeError, ValueError):
+    except (
+        OSError,
+        RuntimeError,
+        PermissionError,
+        ValueError,
+    ):  # fail closed.
         return None
 
 
@@ -1347,7 +1492,7 @@ def _get_declared_license_texts(
     pkg: Distribution, filelist: Union[list[Union[str, None]], None]
 ) -> Union[list[Union[str, None]], None]:
     """Keep the package info list interface. Output handles sorting."""
-    if not filelist:
+    if not filelist:  # pragma: no cover
         return None
     return [text for _, text in _find_declared_license_files(pkg, filelist)]
 
