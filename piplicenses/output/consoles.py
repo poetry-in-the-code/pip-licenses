@@ -30,7 +30,8 @@
 pip-licenses.output.consoles
 
 Console focused output definitions live here.
-To be documented?
+
+To be further documented before v6.2.0.
 """
 
 import sys
@@ -49,6 +50,9 @@ from . import (
 
 open: Callable = open  # type: ignore[has-type]  # noqa: PLW0127  # allow monkey patching
 
+
+# placeholder for importing pprint
+
 # placeholder for importing colors
 
 
@@ -60,6 +64,9 @@ def output_colored(code: str, text: str, is_bold: bool = False) -> str:
         code = f"1;{code}"
 
     return f"\033[{code}m{text}\033[0m"
+
+
+# placeholder for outputting warnings
 
 
 def save_if_needs(output_file: Union[str, None], output_string: str) -> None:
