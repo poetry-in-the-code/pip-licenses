@@ -50,6 +50,18 @@ COMMA: str = ","
 class CSVPrettyTable(PrettyTable):
     """PrettyTable-like class exporting to CSV"""
 
+    @staticmethod
+    def _prepare_cell(val: encodeable) -> encodeable:
+        """Hook applied to a cell (or header) before it is quote-escaped.
+
+        The plain CSV format writes every value exactly as it was given.
+        Subclasses can override this to adjust values on the way out
+        (see `piplicenses.output._sheet`).
+
+        Not part of the public API.
+        """
+        return val
+
     def get_string(self, **kwargs: strs) -> str:
         def _esc_quotes(val: encodeable) -> str:
             """
@@ -67,11 +79,19 @@ class CSVPrettyTable(PrettyTable):
 
         options = self._get_options(kwargs)
         rows = self._get_rows(options)
-        formatted_rows = self._format_rows(rows)
+        # NOTE: applied to the raw rows, before prettytable formats them
+        # (it expands tabs into spaces, so a tab prefix would be lost).
+        prepared_rows = [
+            [self._prepare_cell(val) for val in row] for row in rows
+        ]
+        formatted_rows = self._format_rows(prepared_rows)
 
         lines: list[str] = []
         formatted_header = COMMA.join(
-            [f'"{_esc_quotes(val)}"' for val in self._field_names]
+            [
+                f'"{_esc_quotes(self._prepare_cell(val))}"'
+                for val in self._field_names
+            ]
         )
         lines.append(formatted_header)
         lines.extend(

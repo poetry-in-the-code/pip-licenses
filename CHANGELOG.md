@@ -2,10 +2,13 @@
 
 ### 6.0.3
 
-* Aligned project with [PEP-508](https://peps.python.org/pep-0508) name normalization.
+* Aligned project with [PEP-508](https://peps.python.org/pep-0508) name normalization, resolving GHI #519.
 * Fixed a CWE-238 via adversarial non-PEP-508 filenames.
+* Fixed a CWE-74 via adversarial CWE-116 like interaction with some popular spreadsheet apps via new CSV format variant, see GHI #490
 * Improved `--summary` output: keep the columns in `Count`, `License` order, so the header matches the rows in every output format, see PR #495 & PR #504
-* Fixes regression: Fall back to searching the package files for license texts when no `License-File` is declared, see GHI #469
+* Fixes migration regression: Fall back to searching the package files for license texts when no `License-File` is declared, see GHI #469
+* migrated to new project GitHub Organization, and updated URLs, resolving GHI #500
+* other related custodial maintenance throughout
 
 ### 6.0.2
 

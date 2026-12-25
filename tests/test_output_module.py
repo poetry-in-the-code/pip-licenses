@@ -35,11 +35,14 @@ This module tests the internal output components and their helpers.
 """
 
 from . import unittest
+
+# MARK: Test Classes
 from ._test_distribution_core_chaos import (
     DistributionCoreChaosTests,  # noqa: F401 -- Import as part of test API
 )
-
-# MARK: Test Classes
+from ._test_output_format_sheet import (
+    CSVSheetFormatTests,  # noqa: F401 -- Import as part of test API
+)
 from ._test_output_tables import (
     CreateLicensesTableHelperTests,  # noqa: F401 -- Import as part of test API
     CreateSummaryTableTests,  # noqa: F401 -- Import as part of test API
