@@ -1,6 +1,6 @@
 # vim:fenc=utf-8 ff=unix ft=python ts=4 sw=4 sts=4 si et
 
-# pip-licenses.output
+# pip-licenses.output._sheet
 #
 # MIT License
 #
@@ -29,14 +29,18 @@
 """Spreadsheet-oriented CSV variant (see GHI-490).
 
 A cell whose text starts with a character a spreadsheet may read as the
-start of a formula gets a leading apostrophe, which Excel/Calc/Sheets
-strip on open and keep the value as text. This is a formatting
-convention of those applications, not a guarantee: other CSV readers
-keep the apostrophe as part of the value, and Excel can drop it again
-when the file is saved and reopened (see OWASP CSV Injection).
+start of a formula gets a leading apostrophe, which consumers like
+Excel/Calc/Sheets strip on open and keep the value as text. This is a
+formatting convention of those applications, not a guarantee: other
+CSV readers keep the apostrophe as part of the value, and Excel can
+drop it again when the file is saved and reopened (see OWASP CSV Injection).
 
 `--format=csv` is deliberately left untouched; this module only adds
 `--format=csv-sheet`.
+
+Special thanks to Rahul Ranjan (aka rahul05ranjan), for their initial
+contributions on this format variant.
+
 """
 
 import unicodedata
@@ -47,7 +51,23 @@ from ._csv import (
 )
 
 _FORMULA_CHARS: tuple = ("=", "+", "-", "@")
-"""First characters that make a spreadsheet treat a cell as a formula."""
+"""First characters that can make a spreadsheet treat a cell as a formula.
+
+E.g.,
+
+    >>> formula_test = "Apache-2.0"
+    >>> for _magic in _FORMULA_CHARS:
+    ...     _test_case_str = f"{_magic}{formula_text}"
+    ...     if _test_case_str.startswith(_magic):
+    ...         print(f"{_test_case_str} can look like a formula.")
+    ...
+    '=Apache-2.0 can look like a formula.'
+    '+Apache-2.0 can look like a formula.'
+    '-Apache-2.0 can look like a formula.'
+    '@Apache-2.0 can look like a formula.'
+    >>>
+
+"""
 
 _FORMULA_CONTROLS: tuple = ("\t", "\r", "\n")
 """Leading control characters a spreadsheet may strip, exposing what follows.
@@ -68,7 +88,7 @@ def _sanitize_cell_value(val: encodeable) -> str:
 
     Not part of the public API.
     """
-    text = str(val)
+    text = str(val or "")
     if not text:
         return text
     first = text[0]
@@ -85,7 +105,13 @@ class CSVSheetPrettyTable(CSVPrettyTable):
     @staticmethod
     def _prepare_cell(val: encodeable) -> str:
         """Guard the raw cell value (before prettytable formats the row)."""
-        return _sanitize_cell_value(val)
+        if val:
+            return _sanitize_cell_value(val)
+        else:
+            raise TypeError(
+                "Expected some kind of text like cell-contents!"
+                f"Got {type(val)} instead.",
+            ) from None
 
 
 __all__ = [
