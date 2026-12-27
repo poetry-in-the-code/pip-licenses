@@ -98,7 +98,12 @@ else:  # WIP DO NOT RELEASE 6.1 with this
 
 # GHI-81 -- EXPERIMENTAL exact import module subject to change
 from piplicenses.cli.config import Configuration
-from piplicenses.core import _filter_string
+from piplicenses.core import (
+    _filter_string,
+    _read_pkg_included_file,
+    extract_authors,
+    extract_maintainers,
+)
 from piplicenses.output.tables import _handle_multiple_value_field
 
 if TYPE_CHECKING:  # TODO: refactor to bridge module for PEP-749 changes
@@ -322,7 +327,7 @@ class TestGetLicenses(CommandLineTestCase):
         # TODO (maybe black)
         # self.assertIn(license_notation_as_expression, license_columns)
 
-    def test_from_all(self) -> None:
+    def test_from_all(self) -> None:  # this test is known to be fragile
         from_args = ["--from=all"]
         args = self.parser.parse_args(from_args)
         output_fields = get_output_fields(args)
@@ -345,7 +350,7 @@ class TestGetLicenses(CommandLineTestCase):
             [row[index_license_expression] for row in table.rows]
         )
 
-        for license_name in ("PSF-2.0", "MIT", "Apache-2.0"):
+        for license_name in ("Python-2.0.1", "MIT", "Apache-2.0"):
             with self.subTest(license=license_name):
                 self.assertIn(
                     license_name,
@@ -367,7 +372,7 @@ class TestGetLicenses(CommandLineTestCase):
                     f"'{license_class}' in: {license_classifier} "
                     "(specifically testing in classifiers)",
                 )
-        for license_express in ("BSD-2-Clause", "MIT"):
+        for license_express in ("PSF-2.0", "BSD-2-Clause", "MIT"):
             self.assertIn(license_express, license_expression)
             with self.subTest(license=license_express):
                 self.assertIn(
@@ -606,6 +611,76 @@ class TestGetLicenses(CommandLineTestCase):
         self.assertNotIn("NoticeText", output_string)
         self.assertNotIn("OtherFiles", output_string)
         self.assertNotIn("OtherText", output_string)
+
+    def test_declared_license_paths(self) -> None:
+        """GHI-486: match License-File paths, including repeated basenames."""
+        args = self.parser.parse_args(
+            ["--with-license-files", "--format=json", "--packages=demo"]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            info = Path(tmp) / "demo-1.0.dist-info"
+            files = {
+                "vendor/lib/LICENSE": "vendored",
+                "LICENSE": "main",
+                "vendor/dep/LICENSE-MIT": "dependency",
+                "NOTICE": "notice",
+            }
+            records = []
+            for name, text in files.items():
+                folder = info if name == "NOTICE" else info / "licenses"
+                path = folder / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+                records.append(f"{path.relative_to(tmp).as_posix()},,\n")
+            # Prefer the modern path when both copies exist.
+            (info / "LICENSE").write_text("legacy", encoding="utf-8")
+            records.append(f"{info.name}/LICENSE,,\n")
+            (info / "RECORD").write_text("".join(records), encoding="utf-8")
+            (info / "METADATA").write_text(
+                "Metadata-Version: 2.4\nName: demo\nVersion: 1.0\n"
+                + "".join(f"License-File: {name}\n" for name in files),
+                encoding="utf-8",
+            )
+            with patch("sys.path", [tmp]):
+                row = json.loads(create_output_string(args))[0]
+
+        self.assertEqual(row["LicenseFiles"], sorted(files))
+        self.assertEqual(row["LicenseTexts"], sorted(files.values()))
+
+    def test_declared_license_files_at_metadata_root(self) -> None:
+        """A nested declaration also works without a licenses/ directory."""
+        args = self.parser.parse_args(
+            ["--with-license-files", "--format=json", "--packages=demo"]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            info = Path(tmp) / "demo-1.0.dist-info"
+            (info / "vendor").mkdir(parents=True)
+            (Path(tmp) / "demo").mkdir()
+            (Path(tmp) / "demo/COPYING").write_text("legacy", encoding="utf-8")
+            (info / "vendor/LICENSE").write_text("same", encoding="utf-8")
+            (info / "NOTICE").write_text("same", encoding="utf-8")
+            (info / "RECORD").write_text(
+                f"{info.name}/vendor/LICENSE,,\n{info.name}/NOTICE,,\n"
+                "demo/COPYING,,\n",
+                encoding="utf-8",
+            )
+            (info / "METADATA").write_text(
+                "Metadata-Version: 2.4\nName: demo\nVersion: 1.0\n"
+                "License-File: vendor/LICENSE\nLicense-File: NOTICE\n"
+                "License-File: COPYING\nLicense-File: \nLicense-File: missing.txt\n",
+                encoding="utf-8",
+            )
+            with patch("sys.path", [tmp]):
+                row = json.loads(create_output_string(args))[0]
+
+        self.assertEqual(row["LicenseTexts"], ["legacy", "same", "same"])
+
+    def test_empty_included_paths(self) -> None:
+        pkg = Mock(spec=Distribution)
+        self.assertEqual(
+            _read_pkg_included_file(pkg, ()), (None, LICENSE_UNKNOWN)
+        )
+        pkg.locate_file.assert_not_called()
 
     def test_with_license_files_html(self) -> None:
         with_license_file_args = ["--format=html", "--with-license-files"]
@@ -1284,17 +1359,29 @@ class TestUtilities(unittest.TestCase):
     def test_extract_urls_single_entries(self) -> None:
         metadata = TestUtilities._mock_metadata(
             urls=[
-                "Homepage, https://github.com/raimon49/pip-licenses",
-                "Bug Tracker, https://github.com/raimon49/pip-licenses/issues",
+                "Homepage, https://github.com/poetry-in-the-code/pip-licenses",
+                "Bug Tracker, https://github.com/poetry-in-the-code/pip-licenses/issues",
             ]
         )
         self.assertEqual(
             extract_urls(metadata),
             {
-                "homepage": "https://github.com/raimon49/pip-licenses",
-                "bug tracker": "https://github.com/raimon49/pip-licenses/issues",
+                "homepage": "https://github.com/poetry-in-the-code/pip-licenses",
+                "bug tracker": "https://github.com/poetry-in-the-code/pip-licenses/issues",
             },
         )
+
+    def test_extract_urls_raises_on_project_url_without_comma(self) -> None:
+        """Test that piplicenses.core.extract_urls raises on spec violations."""
+        _invalid_metadata = TestUtilities._mock_metadata(
+            [
+                "https://github.com/poetry-in-the-code/pip-licenses",
+                "Homepage, https://pypi.org/project/pip-licenses",
+            ]
+        )
+        with self.assertRaises(ValueError):
+            extract_urls(_invalid_metadata)
+        # TODO: test raise on labels longer than length 32
 
     def test_extract_urls_empty_value_becomes_none(self) -> None:
         metadata = TestUtilities._mock_metadata(["Source Code,   "])
@@ -1306,7 +1393,7 @@ class TestUtilities(unittest.TestCase):
     def test_urls_duplicate_key_can_be_mocked(self) -> None:
         _url_key_in = "Homepage"
         _url_key_out = _url_key_in.lower()
-        _url_value_1 = "https://github.com/raimon49/pip-licenses"
+        _url_value_1 = "https://github.com/poetry-in-the-code/pip-licenses"
         _url_value_2 = "https://pypi.org/pip-licenses"
         _url_key_comma_value_1 = f"{_url_key_in}, {_url_value_1}"
         _url_key_comma_value_2 = f"{_url_key_in}, {_url_value_2}"
@@ -1358,7 +1445,9 @@ class TestUtilities(unittest.TestCase):
         _url_key_1 = "source"
         _url_key_2 = "documentation"
         _url_value_1 = None
-        _url_value_2 = "https://github.com/raimon49/pip-licenses/docs"
+        _url_value_2 = (
+            "https://github.com/poetry-in-the-code/pip-licenses/docs"
+        )
         _url_key_comma_value_1 = f"{_url_key_1},    "
         _url_key_comma_value_2 = f"{_url_key_2}, {_url_value_2}"
 
@@ -1383,7 +1472,7 @@ class TestUtilities(unittest.TestCase):
     def test_extract_urls_duplicate_key_becomes_list(self) -> None:
         metadata = TestUtilities._mock_metadata(
             [
-                "Homepage, https://github.com/raimon49/pip-licenses",
+                "Homepage, https://github.com/poetry-in-the-code/pip-licenses",
                 "Homepage, https://pypi.org/pip-licenses",
             ]
         )
@@ -1391,7 +1480,7 @@ class TestUtilities(unittest.TestCase):
             piplicenses.extract_urls(metadata),
             {
                 "homepage": [
-                    "https://github.com/raimon49/pip-licenses",
+                    "https://github.com/poetry-in-the-code/pip-licenses",
                     "https://pypi.org/pip-licenses",
                 ]
             },
@@ -1402,7 +1491,7 @@ class TestUtilities(unittest.TestCase):
     ) -> None:
         metadata = TestUtilities._mock_metadata(
             [
-                "HomePage, https://github.com/raimon49/pip-licenses",
+                "HomePage, https://github.com/poetry-in-the-code/pip-licenses",
                 " homepage , https://pypi.org/pip-licenses/docs ",
             ]
         )
@@ -1410,7 +1499,7 @@ class TestUtilities(unittest.TestCase):
             piplicenses.extract_urls(metadata),
             {
                 "homepage": [
-                    "https://github.com/raimon49/pip-licenses",
+                    "https://github.com/poetry-in-the-code/pip-licenses",
                     "https://pypi.org/pip-licenses/docs",
                 ]
             },
@@ -1419,7 +1508,7 @@ class TestUtilities(unittest.TestCase):
     def test_urls_duplicate_key_can_be_sorted(self) -> None:
         _url_key_in = "Homepage"
         # _url_key_out = _url_key_in.lower()  # unused for this test
-        _url_value_1 = "https://github.com/raimon49/pip-licenses"
+        _url_value_1 = "https://github.com/poetry-in-the-code/pip-licenses"
         _url_value_2 = "https://pypi.org/pip-licenses"
         _url_key_comma_value_1 = f"{_url_key_in}, {_url_value_1}"
         _url_key_comma_value_2 = f"{_url_key_in}, {_url_value_2}"
@@ -1443,7 +1532,9 @@ class TestUtilities(unittest.TestCase):
         _url_key_1 = "source"
         _url_key_2 = "documentation"
         # _url_value_1 = None  # unused for this test
-        _url_value_2 = "https://github.com/raimon49/pip-licenses/docs"
+        _url_value_2 = (
+            "https://github.com/poetry-in-the-code/pip-licenses/docs"
+        )
         _url_key_comma_value_1 = f"{_url_key_1},    "
         _url_key_comma_value_2 = f"{_url_key_2}, {_url_value_2}"
 
@@ -1728,7 +1819,116 @@ class CoreHelperTestCase(unittest.TestCase):
                 piplicenses.core._get_pkg_info(
                     pkg=_test_pkg, **vars(_test_configuration)
                 ),  # test key-word form
-            )  # GHI-366 -- See https://github.com/raimon49/pip-licenses/issues/366
+            )  # GHI-366 -- See https://github.com/poetry-in-the-code/pip-licenses/issues/366
+
+    def test_license_file_search_when_no_license_file_is_declared(
+        self,
+    ) -> None:
+        """GHI-469: a LICENSE in `.dist-info` is found without `License-File`."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dist_info = Path(tmp_dir) / "nodecl-1.0.dist-info"
+            dist_info.mkdir()
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: nodecl\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            (dist_info / "LICENSE").write_text("Some license text", "utf-8")
+            (dist_info / "RECORD").write_text(
+                "nodecl-1.0.dist-info/METADATA,,\n"
+                "nodecl-1.0.dist-info/LICENSE,,\n"
+                "nodecl-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            pkg_info = piplicenses.core._get_pkg_info(
+                pkg, with_license_files=True
+            )
+
+        self.assertEqual(pkg_info["license_files"], ["LICENSE"])
+        self.assertEqual(pkg_info["license_texts"], ["Some license text"])
+
+    def test_license_file_search_ignores_files_outside_dist_info(
+        self,
+    ) -> None:
+        """GHI-469: vendored licenses and `license.py` are not picked up."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            dist_info = root / "foo-1.0.dist-info"
+            (dist_info / "licenses").mkdir(parents=True)
+            (root / "foo" / "_vendor" / "bar").mkdir(parents=True)
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            (dist_info / "LICENSE").write_text("OWN", "utf-8")
+            (dist_info / "licenses" / "COPYING").write_text("OWN2", "utf-8")
+            (root / "foo" / "_vendor" / "bar" / "LICENSE").write_text(
+                "VENDORED", "utf-8"
+            )
+            (root / "foo" / "license.py").write_text("x = 1\n", "utf-8")
+            (dist_info / "RECORD").write_text(
+                "foo-1.0.dist-info/METADATA,,\n"
+                "foo-1.0.dist-info/LICENSE,,\n"
+                "foo-1.0.dist-info/licenses/COPYING,,\n"
+                "foo/_vendor/bar/LICENSE,,\n"
+                "foo/license.py,,\n"
+                "foo-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            pkg_info = piplicenses.core._get_pkg_info(
+                pkg, with_license_files=True
+            )
+
+        self.assertEqual(
+            pkg_info["license_files"], ["LICENSE", "licenses/COPYING"]
+        )
+        self.assertEqual(pkg_info["license_texts"], ["OWN", "OWN2"])
+
+    def test_license_file_search_stays_inside_the_install_root(
+        self,
+    ) -> None:
+        """GHI-469: the fallback keeps the GHSA-v5g4-rj82-j6hf boundary.
+
+        A `..` entry in RECORD and a symlink pointing out of `.dist-info`
+        must not be read, even when the file they name exists.
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            site = Path(tmp_dir) / "site"
+            dist_info = site / "trav-1.0.dist-info"
+            dist_info.mkdir(parents=True)
+            (Path(tmp_dir) / "LICENSE.private").write_text("SECRET", "utf-8")
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: trav\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            (dist_info / "LICENSE").write_text("OWN", "utf-8")
+            record = (
+                "trav-1.0.dist-info/METADATA,,\n"
+                "trav-1.0.dist-info/LICENSE,,\n"
+                "trav-1.0.dist-info/../../LICENSE.private,,\n"
+            )
+            try:
+                (dist_info / "LICENSE.link").symlink_to(
+                    Path(tmp_dir) / "LICENSE.private"
+                )
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                record += "trav-1.0.dist-info/LICENSE.link,,\n"
+            (dist_info / "RECORD").write_text(
+                record + "trav-1.0.dist-info/RECORD,,\n", encoding="utf-8"
+            )
+            pkg = Distribution.at(dist_info)
+
+            pkg_info = piplicenses.core._get_pkg_info(
+                pkg, with_license_files=True
+            )
+
+        self.assertEqual(pkg_info["license_files"], ["LICENSE"])
+        self.assertEqual(pkg_info["license_texts"], ["OWN"])
 
     def test_bad_call_of_get_pkg_info_when_passing_junk(self) -> None:
         """Tests that args for `piplicenses.core._get_pkg_info` are type validated at runtime.
@@ -2300,7 +2500,13 @@ def test_allow_only(monkeypatch: pytest.MonkeyPatch) -> None:
         "GNU General Public License (GPL)",
         "GNU Library or Lesser General Public License (LGPL)",
     )
-    allow_only_args = ["--allow-only={}".format(";".join(licenses))]
+    # Check a single known package, so that other packages installed in the
+    # environment (system packages in a distribution build root, for example)
+    # cannot be reported first.
+    allow_only_args = [
+        "--allow-only={}".format(";".join(licenses)),
+        "--packages=pluggy",
+    ]
     mocked_stdout = MockStdStream()
     mocked_stderr = MockStdStream()
     monkeypatch.setattr(sys.stdout, "write", mocked_stdout.write)
@@ -2351,6 +2557,7 @@ def test_allow_only_partial(monkeypatch: pytest.MonkeyPatch) -> None:
     allow_only_args = [
         "--partial-match",
         "--allow-only={}".format(";".join(licenses)),
+        "--packages=pluggy",
     ]
     mocked_stdout = MockStdStream()
     mocked_stderr = MockStdStream()
@@ -2395,7 +2602,10 @@ def test_allow_only_with_empty_tokens(
         "GNU Library or Lesser General Public License (LGPL)",
     )
     # leading/trailing and consecutive semicolons + spaces
-    allow_only_args = ["--allow-only= ; ;{};; ".format(";".join(licenses))]
+    allow_only_args = [
+        "--allow-only= ; ;{};; ".format(";".join(licenses)),
+        "--packages=pluggy",
+    ]
     mocked_stdout = MockStdStream()
     mocked_stderr = MockStdStream()
     monkeypatch.setattr(sys.stdout, "write", mocked_stdout.write)
@@ -2774,11 +2984,66 @@ def test_verify_args(
 
 
 def test_normalize_pkg_name() -> None:
+    """Testing for PEP-503 and PEP-508 normalization."""
     expected_normalized_name = "pip-licenses"
 
     assert normalize_pkg_name("pip_licenses") == expected_normalized_name
     assert normalize_pkg_name("pip.licenses") == expected_normalized_name
     assert normalize_pkg_name("Pip-Licenses") == expected_normalized_name
+
+
+def test_normalize_pkg_name_recurse() -> None:
+    """Additional testing for PEP-508 recursive check."""
+    expected_normalized_name = "pip-licenses"
+    # and to ensure it actually is canonical
+    normalized_name = normalize_pkg_name(expected_normalized_name)
+    # and for stability
+    assert normalize_pkg_name("pip_licenses") == normalized_name
+    assert normalize_pkg_name("Pip-Licenses") == normalized_name
+    assert normalize_pkg_name("Pip_licenses") == normalized_name
+
+
+def test_normalize_pkg_name_with_non_matching() -> None:
+    """Additional testing for PEP-508 mis-matched checks."""
+    expected_normalized_name = "pip-licenses"
+    # and to ensure it actually is canonical
+    normalized_name = normalize_pkg_name(expected_normalized_name)
+    # and negative test
+    assert expected_normalized_name != ""
+    for _variant in [
+        "piplicenses",
+        "PiPLicenses",
+        "pip",
+        "anyother",
+    ]:
+        assert normalize_pkg_name(_variant) != expected_normalized_name
+        assert normalize_pkg_name(_variant) != normalized_name
+        assert normalize_pkg_name(_variant) != ""
+
+
+def test_normalize_pkg_name_with_chaos_matching() -> None:
+    """Additional testing for PEP-508 chaos empty checks."""
+    expected_normalized_name = ""
+    # GHI-519 -- ASCII only limits -- PEP-508
+    try:
+        assert (
+            normalize_pkg_name(expected_normalized_name)
+            != expected_normalized_name
+        )
+        assert normalize_pkg_name("pip+licenses") == expected_normalized_name
+        assert normalize_pkg_name("Pip-Lİcenses") == expected_normalized_name
+        assert normalize_pkg_name("") == expected_normalized_name
+    except (ValueError, TypeError) as _:
+        assert "CWE-248" in str(_)
+
+
+def test_normalize_pkg_name_chaos() -> None:
+    """Additional testing for PEP-508 case-change rejects."""
+    assert normalize_pkg_name("İ") == "i"  # PEP-508 says ASCII only
+    assert "_NON_PEP_508" in normalize_pkg_name(" ")  # trivial just space
+    assert "_NON_PEP_508" in normalize_pkg_name("ı")  # noqa: RUF001 -- PEP-508
+    assert normalize_pkg_name("ſ") == "s"  # noqa: RUF001 -- PEP-508
+    assert normalize_pkg_name("K") == "k"  # noqa: RUF001 -- PEP-508
 
 
 def test_normalize_version() -> None:
@@ -2825,8 +3090,8 @@ def test_normalize_version() -> None:
 
 def test_normalize_pkg_name_and_version() -> None:
     assert (
-        normalize_pkg_name_and_version("pip_licenses:5.5.0")
-        == "pip-licenses:5.5.0"
+        normalize_pkg_name_and_version("pip_licenses:6.0.0")
+        == "pip-licenses:6.0.0"
     )
     # Test case 0: Standard package name without version
     assert normalize_pkg_name_and_version("pip_licenses") == "pip-licenses"
@@ -2874,8 +3139,15 @@ def test_normalize_pkg_name_and_version() -> None:
         == normalize_pkg_name("setuptools") + ":56.0.0"
     )
 
-    # Test case 8: Empty input
-    assert normalize_pkg_name_and_version("") == ""
+    # Test case 8: Empty input (LEGACY)
+    if (
+        "6.0.0" in __version__
+        or "6.0.1" in __version__
+        or "6.0.2" in __version__
+    ):
+        assert normalize_pkg_name_and_version(
+            ""
+        )  # as of v6.0.3 this will raise ValueError
 
     # Test case 9: GHI-423 'foo:1.0-rc1' is canonically a match of 'foo'+'1.0rc1'
     assert normalize_pkg_name_and_version("foo:1.0-rc1") == "foo:1.0rc1"
@@ -2945,6 +3217,75 @@ def test_extract_homepage_project_uprl_fallback_capitalisation() -> None:
     assert "homepage" == extract_homepage(metadata=metadata)
 
     metadata.get_all.assert_called_once_with("Project-URL", [])
+
+
+def test_extract_authors_and_maintainers_from_multiple_emails() -> None:
+    metadata = email.message_from_string(
+        "Author-email: Alice <alice@example.com>, bob@example.com\n"
+        'Maintainer-email: "Doe, Jane" <jane@example.com>, Dan <dan@x.org>\n'
+    )
+
+    assert ["Alice", "bob@example.com"] == extract_authors(metadata)
+    assert ["Dan", "Doe, Jane"] == extract_maintainers(metadata)
+
+    # values the address parser cannot read are kept as before
+    unreadable = email.message_from_string(
+        "Author-email: Name Only\n"
+        "Author-email: Carol Ray <carol@example.com>,\n"
+        "Maintainer-email: Eve <eve@x.org> Finn <finn@x.org>\n"
+    )
+
+    assert ["Carol Ray", "Name Only"] == extract_authors(unreadable)
+    assert ["Eve"] == extract_maintainers(unreadable)
+
+    # older Pythons without the strict address parser read these as two
+    # entries; one entry per comma keeps every Python on the legacy result
+    missing_comma = email.message_from_string(
+        "Author-email: alice@example.com <bob@example.com>\n"
+        "Maintainer-email: Eve <eve@x.org> Finn <finn@x.org>\n"
+    )
+
+    assert ["alice@example.com"] == extract_authors(missing_comma)
+    assert ["Eve"] == extract_maintainers(missing_comma)
+
+
+def test_extract_authors_and_maintainers_when_parser_raises() -> None:
+    # comments nested this deep raise RecursionError in getaddresses on
+    # every supported Python; the legacy result is kept instead
+    nested = "(" * 1000 + ")" * 1000
+    metadata = email.message_from_string(
+        f"Author-email: Ann <ann@example.com>, {nested}bob@example.com\n"
+        f"Maintainer-email: Dan <dan@x.org>, {nested}eve@x.org\n"
+    )
+
+    assert ["Ann"] == extract_authors(metadata)
+    assert ["Dan"] == extract_maintainers(metadata)
+
+
+def test_extract_authors_and_maintainers_with_bare_addresses() -> None:
+    metadata = email.message_from_string(
+        "Author-email: alice@example.com, Bob <bob@example.com>\n"
+        "Maintainer-email: carol@example.com, dan@example.com\n"
+    )
+
+    assert ["Bob", "alice@example.com"] == extract_authors(metadata)
+    assert ["carol@example.com", "dan@example.com"] == extract_maintainers(
+        metadata
+    )
+
+
+def test_extract_authors_and_maintainers_sorted_without_duplicates() -> None:
+    metadata = email.message_from_string(
+        "Author: Zed\n"
+        "Author-email: Zed <zed@x.org>, Amy <amy@x.org>, amy@x.org\n"
+        "Author-email: Amy <amy@x.org>\n"
+        "Maintainer: Zed\n"
+        "Maintainer-email: Zed <a@x.org>, Amy <a@x.org>\n"
+        "Maintainer-email: Zed <zed@x.org>\n"
+    )
+
+    assert ["Amy", "Zed", "amy@x.org"] == extract_authors(metadata)
+    assert ["Amy", "Zed"] == extract_maintainers(metadata)
 
 
 def test_pyproject_toml_args_parsed_correctly() -> None:

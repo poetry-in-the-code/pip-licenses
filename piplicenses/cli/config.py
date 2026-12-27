@@ -28,7 +28,7 @@
 
 """pip-licenses' config module.
 
-See [GHI-81](https://github.com/raimon49/piplicenses/issues/81).
+See [GHI-81](https://github.com/poetry-in-the-code/piplicenses/issues/81).
 
 Still to-be documented.
 
@@ -43,7 +43,7 @@ E.g.,
 
 """
 
-# See https://github.com/raimon49/pip-licenses/issues/360
+# See https://github.com/poetry-in-the-code/pip-licenses/issues/360
 # should just bridge this import
 from collections.abc import Iterable
 from dataclasses import (
@@ -51,7 +51,7 @@ from dataclasses import (
     field,
 )
 from typing import (
-    # See https://github.com/raimon49/pip-licenses/issues/360
+    # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
     Any,
     # NullableStr = Union[str, None]
     Optional,
@@ -74,8 +74,8 @@ from ._argparse_bridge import argparse
 
 # from ._flags import FORMAT_FLAG_OTHERS_GROUP
 # from ._format_config import (
-#     FileCategory,  # See https://github.com/raimon49/pip-licenses/issues/360
-#     FileFormat,  # See https://github.com/raimon49/pip-licenses/issues/360
+#     FileCategory,  # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
+#     FileFormat,  # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
 # )
 from .pseudo_choices import (
     FormatArg,
@@ -96,7 +96,7 @@ The type is not intended to be any kind of union semantically, only syntacticly 
 
 This is an internal type and is _not_ part of the public API. (convert to `type(str())` for that)
 
-See https://github.com/raimon49/pip-licenses/issues/360
+See https://github.com/poetry-in-the-code/pip-licenses/issues/360
 """
 
 
@@ -268,10 +268,11 @@ def _parse_serialized(value: str) -> set[str]:
 
     - If LEGACY_TOKEN is present, split on unescaped LEGACY_TOKEN using
       _split_legacy_tokens, strip each token, and discard empty tokens.
-      (This matches the original behavior where empty fields are discarded
-      when the overall value contains LEGACY_TOKEN.)
+      This matches the original behavior where empty fields are discarded
+      when the overall value contains LEGACY_TOKEN. Then return the unordered
+      set of each of the remaining unique tokens (e.g., inherent de-duplicating).
 
-    - If LEGACY_TOKEN is not present, return a single-element list with the
+    - If LEGACY_TOKEN is not present, return a single-element set with the
       stripped string (even if empty).
 
     Examples:
@@ -449,6 +450,24 @@ def _serialize_to_semi_str(value: Iterable[str]) -> str:
     >>>
 
     >>> _serialize_to_semi_str({" leading"}) == 'leading'
+    True
+    >>>
+
+    >>> _serialize_to_semi_str({"trailing "}) == 'trailing'
+    True
+    >>>
+
+    >>> for complex_case, expected_form in [
+    ...     (" leading then trailing ", 'leading then trailing'),
+    ...     (" 'leading then trailing (quoted)' ", "'leading then trailing (quoted)'"),
+    ...     (" unquoted 'leading then trailing' ", "unquoted 'leading then trailing'"),
+    ...     ("' 'leading then trailing' ", "' 'leading then trailing'"),
+    ... ]:
+    ...     _serialize_to_semi_str({complex_case}) == expected_form
+    ...
+    True
+    True
+    True
     True
     >>>
 
@@ -643,7 +662,7 @@ class Configuration(argparse.Namespace):
     python: str = DEFAULT_PYTHON
 
     # new but un-implemented stuff
-    # See https://github.com/raimon49/pip-licenses/issues/375
+    # See https://github.com/poetry-in-the-code/pip-licenses/issues/375
     with_licenses: bool = True  # added in v6.0
     with_others: bool = False  # added in v6.0
     with_notices: bool = False  # added in v6.0
@@ -986,7 +1005,7 @@ class Configuration(argparse.Namespace):
                     warnings.warn(
                         "Configuration attributes have changed, e.g.,"
                         f" {name} to {_mapping[-1]}. See "
-                        "[GHI-349](https://github.com/raimon49/"
+                        "[GHI-349](https://github.com/poetry-in-the-code/"
                         "pip-licenses/issues/349)",
                         stacklevel=2,
                     )
@@ -1205,7 +1224,7 @@ class Configuration(argparse.Namespace):
             """DEPRECIATED in v6.1; use without_versions instead."""
             warnings.warn(
                 "DEPRECIATED in v6.1; use without_versions instead. "
-                "See [GHI-375](https://github.com/raimon49/"
+                "See [GHI-375](https://github.com/poetry-in-the-code/"
                 "pip-licenses/issues/375)",
                 stacklevel=2,
             )
@@ -1217,7 +1236,7 @@ class Configuration(argparse.Namespace):
             """DEPRECIATED in v6.1; use without_versions instead."""
             warnings.warn(
                 "DEPRECIATED in v6.1; use without_versions instead. "
-                "See [GHI-375](https://github.com/raimon49/"
+                "See [GHI-375](https://github.com/poetry-in-the-code/"
                 "pip-licenses/issues/375)",
                 stacklevel=2,
             )
@@ -1229,7 +1248,7 @@ class Configuration(argparse.Namespace):
             """DEPRECIATED in v6.1; use inverted global_paths instead."""
             warnings.warn(
                 "DEPRECIATED in v6.1; use !global_paths instead. "
-                "See [GHI-375](https://github.com/raimon49/"
+                "See [GHI-375](https://github.com/poetry-in-the-code/"
                 "pip-licenses/issues/375)",
                 stacklevel=2,
             )
@@ -1341,7 +1360,7 @@ class Configuration(argparse.Namespace):
                 warnings.warn(
                     "WILL BE DEPRECIATED in v6.1; use allow_only instead. "
                     "This will be an error in the future. See "
-                    "[GHI-349](https://github.com/raimon49/"
+                    "[GHI-349](https://github.com/poetry-in-the-code/"
                     "pip-licenses/issues/349)",
                     stacklevel=2,
                 )
@@ -1359,7 +1378,7 @@ class Configuration(argparse.Namespace):
                 warnings.warn(
                     "WILL BE DEPRECIATED in v6.1; use allow_only instead. "
                     "This will be an error in the future. See "
-                    "[GHI-349](https://github.com/raimon49/"
+                    "[GHI-349](https://github.com/poetry-in-the-code/"
                     "pip-licenses/issues/349)",
                     stacklevel=2,
                 )
@@ -1375,7 +1394,7 @@ class Configuration(argparse.Namespace):
                 warnings.warn(
                     "WILL BE DEPRECIATED in v6.1; use fail_on instead. "
                     "This will be an error in the future. See "
-                    "[GHI-349](https://github.com/raimon49/"
+                    "[GHI-349](https://github.com/poetry-in-the-code/"
                     "pip-licenses/issues/349)",
                     stacklevel=2,
                 )
@@ -1391,7 +1410,7 @@ class Configuration(argparse.Namespace):
                 warnings.warn(
                     "WILL BE DEPRECIATED in v6.1; use fail_on instead. "
                     "This will be an error in the future. See "
-                    "[GHI-349](https://github.com/raimon49/"
+                    "[GHI-349](https://github.com/poetry-in-the-code/"
                     "pip-licenses/issues/349)",
                     stacklevel=2,
                 )
@@ -1405,7 +1424,7 @@ class Configuration(argparse.Namespace):
             warnings.warn(
                 "WILL BE DEPRECIATED in v6.1; use without_versions instead. "
                 "This will be an error in the future. See "
-                "[GHI-349](https://github.com/raimon49/"
+                "[GHI-349](https://github.com/poetry-in-the-code/"
                 "pip-licenses/issues/349)",
                 stacklevel=2,
             )
@@ -1421,7 +1440,7 @@ class Configuration(argparse.Namespace):
                 "WILL BE DEPRECIATED in v6.1; use without_versions instead. "
                 "This will be an error in the future. See "
                 "[GHI-349](https://github.com/"
-                "raimon49/pip-licenses/issues/349)",
+                "poetry-in-the-code/pip-licenses/issues/349)",
                 stacklevel=2,
             )
             self.without_versions = value is True
@@ -1436,7 +1455,7 @@ class Configuration(argparse.Namespace):
                 "DEPRECIATED in v6.0; use include_from_system instead. "
                 "This will be an error in the future. See "
                 "[GHI-349](https://github.com/"
-                "raimon49/pip-licenses/issues/349)",
+                "poetry-in-the-code/pip-licenses/issues/349)",
                 stacklevel=2,
             )
             return self.include_from_system
@@ -1451,7 +1470,7 @@ class Configuration(argparse.Namespace):
                 "DEPRECIATED in v6.0; use include_from_system instead. "
                 "This will be an error in the future. See "
                 "[GHI-349](https://github.com/"
-                "raimon49/pip-licenses/issues/349)",
+                "poetry-in-the-code/pip-licenses/issues/349)",
                 stacklevel=2,
             )
             self.include_from_system = value is True
