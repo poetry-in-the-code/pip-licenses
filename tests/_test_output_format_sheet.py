@@ -70,8 +70,8 @@ class CSVSheetFormatTests(unittest.TestCase):
         table.add_row(["cr", chr(13) + "WEBSERVICE(x)"])
         table.add_row(["lf", chr(10) + "WEBSERVICE(x)"])
         result = table.get_string()
-        # prettytable 3.16 keeps the tab; newer releases expand it to seven spaces.
-        self.assertRegex(result, r"'(	| {7})WEBSERVICE\(x\)")
+        # prettytable 3.16 keeps the tab; newer releases expand it to 7 or 8 spaces.
+        self.assertRegex(result, r"'(\t| {7,})WEBSERVICE\(x\)")
         self.assertIn("'" + chr(13) + "WEBSERVICE(x)", result)
         self.assertIn("'" + chr(10) + "WEBSERVICE(x)", result)
 
