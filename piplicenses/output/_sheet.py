@@ -45,8 +45,13 @@ contributions on this format variant.
 
 import unicodedata
 
+# See https://github.com/poetry-in-the-code/pip-licenses/issues/360
+# should just bridge this type import
+from . import strs
 from ._csv import (
+    COMMA,
     CSVPrettyTable,
+    _esc_quotes,
     encodeable,
 )
 
@@ -105,13 +110,46 @@ class CSVSheetPrettyTable(CSVPrettyTable):
     @staticmethod
     def _prepare_cell(val: encodeable) -> str:
         """Guard the raw cell value (before prettytable formats the row)."""
-        if val:
-            return _sanitize_cell_value(val)
+        if not isinstance(val, (bytes, str, type(None))):
+            if val:
+                return _sanitize_cell_value(val)
+            else:
+                return ""
         else:
             raise TypeError(
                 "Expected some kind of text like cell-contents!"
                 f"Got {type(val)} instead.",
-            ) from None
+            ) from NotImplementedError(
+                "Multiple value fields are not implemented"
+                "for CSVSheetPrettyTable/CSVPrettyTable yet.",
+            )
+
+    def get_string(self, **kwargs: strs) -> str:
+        options = self._get_options(kwargs)
+        rows = self._get_rows(options)
+        # NOTE: applied to the raw rows, before prettytable formats them
+        # (it expands tabs into spaces, so a tab prefix would be lost).
+        prepared_rows = [
+            [self._prepare_cell(val) for val in row] for row in rows
+        ]
+        formatted_rows = self._format_rows(prepared_rows)
+
+        lines: list[str] = []
+        formatted_header = COMMA.join(
+            [
+                f'"{_esc_quotes(self._prepare_cell(val))}"'
+                for val in self._field_names
+            ]
+        )
+        lines.append(formatted_header)
+        lines.extend(
+            [
+                COMMA.join([f'"{_esc_quotes(val)}"' for val in row])
+                for row in formatted_rows
+            ]
+        )
+
+        return "\n".join(lines)
 
 
 __all__ = [

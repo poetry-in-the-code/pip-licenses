@@ -70,6 +70,10 @@ from ..sorting import (
 
 # See https://docs.python.org/3/reference/simple_stmts.html#the-import-statement
 from ._csv import CSVPrettyTable
+
+# Let's keep the csv and sheet together for now
+# Must import CSVPrettyTable around CSVSheetPrettyTable
+# Then we can import the HTML helpers
 from ._html_helpers import unescape_ul_li
 
 # See https://docs.python.org/3/reference/simple_stmts.html#the-import-statement
@@ -88,6 +92,7 @@ from ._license_finder_json import JsonLicenseFinderTable
 # )
 # See https://docs.python.org/3/reference/simple_stmts.html#the-import-statement
 from ._plain_vertical import PlainVerticalTable
+from ._sheet import CSVSheetPrettyTable
 from .consoles import (
     output_colored,
     save_if_needs,
@@ -293,6 +298,7 @@ def create_warn_string(args: Configuration) -> str:
 # re-export for backwards compatibility and a stable API
 __all__ = [
     """CSVPrettyTable""",
+    """CSVSheetPrettyTable""",
     """JsonLicenseFinderTable""",
     """JsonPrettyTable""",
     """PlainVerticalTable""",
