@@ -74,7 +74,7 @@ class CSVPrettyTable(PrettyTable):
         """
         return formatted
 
-    def get_string(self, **kwargs: strs) -> str:
+    def get_string(self, **kwargs: strs) -> str:  # skipcq: PY-R1000 -- to be cleaned up before v6.2
         def _esc_quotes(val: encodeable) -> str:
             """
             Meta-escaping double quotes
