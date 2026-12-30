@@ -1,6 +1,6 @@
 # vim:fenc=utf-8 ff=unix ft=python ts=4 sw=4 sts=4 si et
 
-# pip-licenses.output._sheet
+# pip-licenses.output
 #
 # MIT License
 #
@@ -29,50 +29,25 @@
 """Spreadsheet-oriented CSV variant (see GHI-490).
 
 A cell whose text starts with a character a spreadsheet may read as the
-start of a formula gets a leading apostrophe, which consumers like
-Excel/Calc/Sheets strip on open and keep the value as text. This is a
-formatting convention of those applications, not a guarantee: other
-CSV readers keep the apostrophe as part of the value, and Excel can
-drop it again when the file is saved and reopened (see OWASP CSV Injection).
+start of a formula gets a leading apostrophe, which Excel/Calc/Sheets
+strip on open and keep the value as text. This is a formatting
+convention of those applications, not a guarantee: other CSV readers
+keep the apostrophe as part of the value, and Excel can drop it again
+when the file is saved and reopened (see OWASP CSV Injection).
 
 `--format=csv` is deliberately left untouched; this module only adds
 `--format=csv-sheet`.
-
-Special thanks to Rahul Ranjan (aka rahul05ranjan), for their initial
-contributions on this format variant.
-
 """
 
 import unicodedata
 
-# See https://github.com/poetry-in-the-code/pip-licenses/issues/360
-# should just bridge this type import
-from . import strs
 from ._csv import (
-    COMMA,
     CSVPrettyTable,
-    _esc_quotes,
     encodeable,
 )
 
 _FORMULA_CHARS: tuple = ("=", "+", "-", "@")
-"""First characters that can make a spreadsheet treat a cell as a formula.
-
-E.g.,
-
-    >>> formula_test = "Apache-2.0"
-    >>> for _magic in _FORMULA_CHARS:
-    ...     _test_case_str = f"{_magic}{formula_text}"
-    ...     if _test_case_str.startswith(_magic):
-    ...         print(f"{_test_case_str} can look like a formula.")
-    ...
-    '=Apache-2.0 can look like a formula.'
-    '+Apache-2.0 can look like a formula.'
-    '-Apache-2.0 can look like a formula.'
-    '@Apache-2.0 can look like a formula.'
-    >>>
-
-"""
+"""First characters that make a spreadsheet treat a cell as a formula."""
 
 _FORMULA_CONTROLS: tuple = ("\t", "\r", "\n")
 """Leading control characters a spreadsheet may strip, exposing what follows.
@@ -83,8 +58,8 @@ because NFKC leaves them alone.
 """
 
 
-def _sanitize_cell_value(val: encodeable) -> str:
-    """Prefix a formula-shaped cell value with an apostrophe.
+def _needs_guard(val: encodeable) -> bool:
+    """Whether a raw cell value starts with a spreadsheet-formula prefix.
 
     The first character is normalised with NFKC before the comparison, so
     full-width forms (U+FF1D, U+FF0B, U+FF0D, U+FF20) and the
@@ -93,63 +68,44 @@ def _sanitize_cell_value(val: encodeable) -> str:
 
     Not part of the public API.
     """
-    text = str(val or "")
+    text = str(val)
     if not text:
-        return text
+        return False
     first = text[0]
     if first in _FORMULA_CONTROLS:
-        return "'" + text
-    if unicodedata.normalize("NFKC", first) in _FORMULA_CHARS:
-        return "'" + text
-    return text
+        return True
+    return unicodedata.normalize("NFKC", first) in _FORMULA_CHARS
+
+
+def _sanitize_cell_value(val: encodeable) -> str:
+    """Prefix a formula-shaped cell value with an apostrophe.
+
+    See `_needs_guard` for the prefixes that are recognised.
+
+    Not part of the public API.
+    """
+    text = str(val)
+    return "'" + text if _needs_guard(text) else text
 
 
 class CSVSheetPrettyTable(CSVPrettyTable):
     """CSV table whose cells are guarded for opening in a spreadsheet."""
 
     @staticmethod
-    def _prepare_cell(val: encodeable) -> str:
-        """Guard the raw cell value (before prettytable formats the row)."""
-        if not isinstance(val, (bytes, str, type(None))):
-            if val:
-                return _sanitize_cell_value(val)
-            else:
-                return ""
-        else:
-            raise TypeError(
-                "Expected some kind of text like cell-contents!"
-                f"Got {type(val)} instead.",
-            ) from NotImplementedError(
-                "Multiple value fields are not implemented"
-                "for CSVSheetPrettyTable/CSVPrettyTable yet.",
-            )
+    def _prepare_cell(val: encodeable) -> encodeable:
+        """Leave the raw value for prettytable to format."""
+        return val
 
-    def get_string(self, **kwargs: strs) -> str:
-        options = self._get_options(kwargs)
-        rows = self._get_rows(options)
-        # NOTE: applied to the raw rows, before prettytable formats them
-        # (it expands tabs into spaces, so a tab prefix would be lost).
-        prepared_rows = [
-            [self._prepare_cell(val) for val in row] for row in rows
-        ]
-        formatted_rows = self._format_rows(prepared_rows)
+    @staticmethod
+    def _post_format_cell(raw: encodeable, formatted: str) -> str:
+        """Add the apostrophe after formatting.
 
-        lines: list[str] = []
-        formatted_header = COMMA.join(
-            [
-                f'"{_esc_quotes(self._prepare_cell(val))}"'
-                for val in self._field_names
-            ]
-        )
-        lines.append(formatted_header)
-        lines.extend(
-            [
-                COMMA.join([f'"{_esc_quotes(val)}"' for val in row])
-                for row in formatted_rows
-            ]
-        )
-
-        return "\n".join(lines)
+        The prefix is detected on the raw value (a leading tab would be
+        gone once prettytable expands it) but the apostrophe is added to
+        the formatted text, so tab expansion stays identical to
+        `--format=csv`.
+        """
+        return "'" + formatted if _needs_guard(raw) else formatted
 
 
 __all__ = [
