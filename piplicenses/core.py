@@ -359,6 +359,59 @@ def extract_maintainers(metadata: Message) -> list[str]:
     return sorted(_combined_maintainers)
 
 
+def extract_metadata_version(metadata: Message) -> tuple[int, ...]:
+    """Extract the core metadata version as a comparable tuple of integers.
+
+    Reads the ``Metadata-Version`` field of a package's metadata and splits
+    it into a tuple of integers, e.g. ``(2, 4)`` for ``2.4``. Tuples compare
+    item by item, so the result sorts in the order the metadata versions are
+    numbered: ``(1, 0) < (1, 1) < (1, 2) < (2, 1) < (2, 4) < (2, 5) <
+    (2, 6)``; a two-digit minor such as ``2.10`` still comes after ``2.5``,
+    where a plain string comparison would put it before.
+
+    A missing, empty, or unparsable value returns ``(0, 0)``, below every
+    published core metadata version, so ``version < (2, 4)`` checks treat
+    it as old metadata.
+
+    Args:
+        metadata: A message-like object supporting
+            ``get("Metadata-Version")``.
+
+    Returns:
+        A tuple of integers parsed from the ``Metadata-Version`` value, or
+        ``(0, 0)`` when it is missing or malformed.
+
+    Examples:
+        Versions compare in specification order:
+
+        >>> class DummyMessage:
+        ...     def __init__(self, value):
+        ...         self._value = value
+        ...     def get(self, key, default=None):
+        ...         if key == "Metadata-Version":
+        ...             return self._value
+        ...         return default
+        >>> extract_metadata_version(DummyMessage("2.4")) < (2, 5)
+        True
+        >>> extract_metadata_version(DummyMessage("2.10")) > (2, 5)
+        True
+        >>> extract_metadata_version(DummyMessage(None))
+        (0, 0)
+    """
+    _raw = metadata.get("Metadata-Version")
+    if not isinstance(_raw, str):
+        return (0, 0)
+    _parts = _raw.strip().split(".")
+    if len(_parts) < 2 or not all(
+        _part.isascii() and _part.isdigit() for _part in _parts
+    ):
+        return (0, 0)
+    try:
+        return tuple(int(_part) for _part in _parts)
+    except ValueError:  # a part beyond the interpreter's digit limit
+        return (0, 0)
+
+
 # placeholder for something like
 # Value: TypeAlias = Union[str, list[str], dict[str, Union[str, list[str], None]], None]
 # E.g., Value: TypeAlias = Union[strs, dict[str, Union[strs, None]], None]

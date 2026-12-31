@@ -103,6 +103,7 @@ from piplicenses.core import (
     _read_pkg_included_file,
     extract_authors,
     extract_maintainers,
+    extract_metadata_version,
 )
 from piplicenses.output.tables import _handle_multiple_value_field
 
@@ -3286,6 +3287,58 @@ def test_extract_authors_and_maintainers_sorted_without_duplicates() -> None:
 
     assert ["Amy", "Zed", "amy@x.org"] == extract_authors(metadata)
     assert ["Amy", "Zed"] == extract_maintainers(metadata)
+
+
+def test_extract_metadata_version_orders_versions_numerically() -> None:
+    versions = ["1.0", "1.1", "1.2", "2.1", "2.4", "2.5", "2.6"]
+    parsed = [
+        extract_metadata_version(
+            email.message_from_string(f"Metadata-Version: {version}\n")
+        )
+        for version in versions
+    ]
+
+    assert parsed == sorted(parsed)
+    assert all(lower < upper for lower, upper in zip(parsed, parsed[1:]))
+    # a two-digit minor still sorts after 2.5, unlike a text comparison
+    two_ten = extract_metadata_version(
+        email.message_from_string("Metadata-Version: 2.10\n")
+    )
+    assert (2, 10) == two_ten
+    assert parsed[-1] < two_ten
+
+
+def test_extract_metadata_version_strips_whitespace() -> None:
+    metadata = email.message_from_string("Metadata-Version:   2.4  \n")
+
+    assert (2, 4) == extract_metadata_version(metadata)
+
+
+def test_extract_metadata_version_missing_or_malformed_is_oldest() -> None:
+    assert (0, 0) == extract_metadata_version(
+        email.message_from_string("Name: demo\n")
+    )
+    for value in ["", "2", "2.4.", "two", "2.x", "-1.0", "2 . 4"]:
+        metadata = email.message_from_string(f"Metadata-Version: {value}\n")
+        assert (0, 0) == extract_metadata_version(metadata), value
+    # still below the oldest published version
+    assert (0, 0) < extract_metadata_version(
+        email.message_from_string("Metadata-Version: 1.0\n")
+    )
+
+
+def test_extract_metadata_version_int_limit_falls_back() -> None:
+    if not hasattr(sys, "set_int_max_str_digits"):
+        pytest.skip("int digit limit requires Python 3.11+")
+    previous = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(640)
+    try:
+        metadata = email.message_from_string(
+            "Metadata-Version: 2." + "9" * 1000 + "\n"
+        )
+        assert (0, 0) == extract_metadata_version(metadata)
+    finally:
+        sys.set_int_max_str_digits(previous)
 
 
 def test_pyproject_toml_args_parsed_correctly() -> None:
