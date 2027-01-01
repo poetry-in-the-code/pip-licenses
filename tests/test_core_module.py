@@ -32,12 +32,21 @@ helpers.
 1. Test the package filter of get_packages (core._should_skip_package).
 2. Test the filtering helpers of get_packages (GHI #511): identify, extract,
    ignore, select and system-package filters (tests._test_core_filtering).
+3. Test the evaluation helpers of get_packages (GHI #511): collect the
+   licenses, and decide the warn-on, fail-on and allow-only policies
+   (tests._test_core_evaluation).
 
 """
 
 from . import unittest
 
 # MARK: Test Classes
+from ._test_core_evaluation import (
+    CheckAllowOnlyTests,  # noqa: F401 -- Import as part of test API
+    CheckFailOnTests,  # noqa: F401 -- Import as part of test API
+    CollectPackageLicensesTests,  # noqa: F401 -- Import as part of test API
+    ShouldWarnOnTests,  # noqa: F401 -- Import as part of test API
+)
 from ._test_core_filtering import (
     CanSkipExcludedSystemPackageTests,  # noqa: F401 -- Import as part of test API
     CanSkipUnselectedPackageTests,  # noqa: F401 -- Import as part of test API
