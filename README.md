@@ -55,6 +55,7 @@ Dump the software license list of Python packages installed with pip.
     * [pyproject.toml support](#pyprojecttoml-support)
     * [More Information](#more-information)
 * [Dockerfile](#dockerfile)
+* [With `pre-commit` or `prek`](#use-with-pre-commit-or-prek)
 * [About UnicodeEncodeError](#about-unicodeencodeerror)
 * [License](#license)
     * [Dependencies](#dependencies)
@@ -963,6 +964,126 @@ index bfc4edc..81f9264 100644
 -FROM python:3.14-slim-trixie
 +FROM python:3.14-trixie
 ```
+
+## Use with pre-commit or prek
+
+You can check the licenses of the packages installed in your project
+environment automatically with [`prek`](https://github.com/j178/prek) or
+[`pre-commit`](https://pre-commit.com/). The example below is a local
+hook template: the first hook installs `pip-licenses` into your project
+environment, and the second hook runs the check, so a single command
+does the whole job.
+
+1. Activate the environment whose packages you want to check, with your
+   project dependencies already installed in it, and make sure `prek`
+   (or `pre-commit`) is installed — for example, in that same
+   environment:
+
+   ```bash
+   source .venv/bin/activate  # Windows: .venv\Scripts\activate
+   pip install prek  # or: pip install pre-commit
+   ```
+
+   Starting from scratch instead? Create the environment first with
+   `python -m venv .venv`, activate it, and install your project
+   dependencies into it, so the check audits them rather than an empty
+   environment. A `prek` installed outside the environment (for
+   example with `pipx`) also works, as long as the project environment
+   is the activated one.
+
+2. Copy this template into `.pre-commit-config.yaml` in your project:
+
+   ```yaml
+   repos:
+     - repo: local
+       hooks:
+         - id: pip-licenses-install
+           name: Install pip-licenses
+           entry: python -m pip install pip-licenses
+           language: system
+           pass_filenames: false
+           always_run: true
+         - id: pip-licenses
+           name: Check installed package licenses
+           entry: pip-licenses
+           language: system
+           pass_filenames: false
+           always_run: true
+           args: [--partial-match, --fail-on=GPL;LGPL;AGPL]
+   ```
+
+   Replace the `--fail-on` list with the licenses your project does not
+   allow. Pinning a version you have reviewed, for example
+   `python -m pip install "pip-licenses==6.0.2"`, makes the first
+   install reproducible across machines and CI runs instead of taking
+   whatever the latest release is that day.
+
+3. Run it:
+
+   ```bash
+   prek run --all-files
+   # or, if you installed pre-commit instead:
+   pre-commit run --all-files
+   ```
+
+That's it: the hooks run in the order listed, so `pip-licenses` is
+installed into the activated environment first and the license check
+runs immediately after, with no separate manual install step.
+`pass_filenames: false` is used because the check audits installed
+packages rather than staged files, and `always_run: true` makes sure
+both hooks run even when no files match. `language: system` means the
+hooks run in your activated project environment instead of an isolated
+hook environment; see below for why that matters here.
+
+### Alternatives and the isolated-environment question
+
+`pip-licenses` audits the environment it runs in (see
+[Option: python](#option-python)). That is why the template above does
+not use an isolated hook environment by default: with
+`language: python` and `additional_dependencies: [pip-licenses]`, the
+hook would audit only its own isolated environment — `pip-licenses`
+and its dependencies — and could pass even if your project's
+dependencies violate your policy.
+
+An isolated variant is possible if you point `--python` at your project
+interpreter, so the isolated hook audits your project environment:
+
+```yaml
+repos:
+  - repo: local
+    hooks:
+      - id: pip-licenses
+        name: Check installed package licenses
+        entry: pip-licenses --python=.venv/bin/python
+        language: python
+        additional_dependencies: [pip-licenses]
+        pass_filenames: false
+        always_run: true
+        args: [--partial-match, --fail-on=GPL;LGPL;AGPL]
+```
+
+The catch is the interpreter path: `.venv/bin/python` above is only an
+example. It differs on Windows (`.venv\Scripts\python.exe`), with other
+environment layouts (conda, Poetry, Hatch, a differently named virtual
+environment), and between machines, so this variant is not copy-and-run
+the way the template above is. Adjust `--python` to your project
+interpreter if you prefer the isolated hook environment.
+
+Two more alternatives:
+
+* **uv:** if your project environment is managed with
+  [`uv`](https://docs.astral.sh/uv/) and has no `pip`, replace the
+  install hook's `entry` with `uv pip install pip-licenses` (with the
+  environment activated, so `uv` targets it) and keep the check hook
+  unchanged. Install `prek` itself with `uv` too — for example
+  `uv tool install prek` — since step 1's `pip install prek` will not
+  work in a pip-less environment either.
+* **Docker:** the [Dockerfile](#dockerfile) section above audits the
+  packages inside a container image in isolation. That is the right
+  choice when the deliverable is the image itself, but it requires
+  Docker and an image build, and it audits the image rather than your
+  local project environment, so it is not the default for a
+  `prek`/`pre-commit` workflow.
 
 ## About UnicodeEncodeError
 
