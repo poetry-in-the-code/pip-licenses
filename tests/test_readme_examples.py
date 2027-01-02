@@ -41,23 +41,36 @@ from . import unittest
 
 # MARK: Test Classes
 from ._test_documentation_status import (
-    TestDocumentationStatus,  # noqa: F401 -- Import as part of test API
+    TestDocumentationStatus,
 )
 from ._test_example_execution import (
-    TestExampleExecution,  # noqa: F401 -- Import as part of test API
+    TestExampleExecution,
 )
 from ._test_example_reproducibility import (
-    TestExampleReproducibility,  # noqa: F401 -- Import as part of test API
+    TestExampleReproducibility,
 )
 from ._test_example_script_discovery import (
-    TestExampleScriptDiscovery,  # noqa: F401 -- Import as part of test API
+    TestExampleScriptDiscovery,
 )
+from ._test_import_used_in_test import check_imported_cases
 from ._test_readme_loading import (
-    TestReadmeLoading,  # noqa: F401 -- Import as part of test API
+    TestReadmeLoading,
 )
 from ._test_validation_integration import (
-    TestValidationIntegration,  # noqa: F401 -- Import as part of test API
+    TestValidationIntegration,
 )
+
+
+class TestReadmeImports(unittest.TestCase):
+    test_imported_cases = check_imported_cases(
+        TestDocumentationStatus,
+        TestExampleExecution,
+        TestExampleReproducibility,
+        TestExampleScriptDiscovery,
+        TestReadmeLoading,
+        TestValidationIntegration,
+    )
+
 
 if __name__ == "__main__":
     # Run tests with unittest

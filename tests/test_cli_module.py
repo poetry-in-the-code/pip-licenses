@@ -37,23 +37,40 @@ This module tests the internal cli components and their helpers.
 
 from . import unittest
 from ._test_cli_config import (
-    ConfigurationTests,  # noqa: F401 -- Import as part of test API
-    SerializationHelpersTests,  # noqa: F401 -- Import as part of test API
-    SetOfStrTests,  # noqa: F401 -- Import as part of test API
-    SplitLegacyTokensTests,  # noqa: F401 -- Import as part of test API
+    ConfigurationTests,
+    SerializationHelpersTests,
+    SetOfStrTests,
+    SplitLegacyTokensTests,
 )
 
 # MARK: Test Classes
 from ._test_cli_migration_helpers import (
-    TestMigrateWithSystemHelper,  # noqa: F401 -- Import as part of test API
+    TestMigrateWithSystemHelper,
 )
-from ._test_example_regex_flags import RegexFlagsTests  # noqa: F401 -- Import as part of test API
-from ._test_format_config import TestFormatConfig  # noqa: F401 -- Import as part of test API
+from ._test_example_regex_flags import RegexFlagsTests
+from ._test_format_config import TestFormatConfig
 from ._test_format_nomenclature import (
-    FormatConfigTests,  # noqa: F401 -- Import as part of test API
-    FormatNomenclatureTests,  # noqa: F401 -- Import as part of test API
-    MutuallyExclusiveToggleTests,  # noqa: F401 -- Import as part of test API
+    FormatConfigTests,
+    FormatNomenclatureTests,
+    MutuallyExclusiveToggleTests,
 )
+from ._test_import_used_in_test import check_imported_cases
+
+
+class TestCliImports(unittest.TestCase):
+    test_imported_cases = check_imported_cases(
+        ConfigurationTests,
+        SerializationHelpersTests,
+        SetOfStrTests,
+        SplitLegacyTokensTests,
+        TestMigrateWithSystemHelper,
+        RegexFlagsTests,
+        TestFormatConfig,
+        FormatConfigTests,
+        FormatNomenclatureTests,
+        MutuallyExclusiveToggleTests,
+    )
+
 
 if __name__ == "__main__":
     # Run tests with unittest

@@ -39,17 +39,32 @@ from . import unittest
 
 # MARK: Test Classes
 from ._test_core_filtering import (
-    CanSkipExcludedSystemPackageTests,  # noqa: F401 -- Import as part of test API
-    CanSkipUnselectedPackageTests,  # noqa: F401 -- Import as part of test API
-    ExtractIgnoredSetTests,  # noqa: F401 -- Import as part of test API
-    ExtractSelectedSetTests,  # noqa: F401 -- Import as part of test API
-    IdentifyPackageTests,  # noqa: F401 -- Import as part of test API
-    IsIgnoredPackageTests,  # noqa: F401 -- Import as part of test API
-    ShouldSkipPackageTests,  # noqa: F401 -- Import as part of test API
+    CanSkipExcludedSystemPackageTests,
+    CanSkipUnselectedPackageTests,
+    ExtractIgnoredSetTests,
+    ExtractSelectedSetTests,
+    IdentifyPackageTests,
+    IsIgnoredPackageTests,
+    ShouldSkipPackageTests,
 )
 from ._test_core_packages import (
-    ShouldSkipPackageDefaultsTests,  # noqa: F401 -- Import as part of test API
+    ShouldSkipPackageDefaultsTests,
 )
+from ._test_import_used_in_test import check_imported_cases
+
+
+class TestCoreImports(unittest.TestCase):
+    test_imported_cases = check_imported_cases(
+        CanSkipExcludedSystemPackageTests,
+        CanSkipUnselectedPackageTests,
+        ExtractIgnoredSetTests,
+        ExtractSelectedSetTests,
+        IdentifyPackageTests,
+        IsIgnoredPackageTests,
+        ShouldSkipPackageTests,
+        ShouldSkipPackageDefaultsTests,
+    )
+
 
 if __name__ == "__main__":
     # Run tests with unittest

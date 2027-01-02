@@ -36,14 +36,24 @@ from . import unittest
 
 # MARK: Test Classes
 from ._test_core_pep_508_basics import (
-    ApproximatePkgNameTests,  # noqa: F401 -- Import as part of test API
-    NormalizePkgNameTests,  # noqa: F401 -- Import as part of test API
+    ApproximatePkgNameTests,
+    NormalizePkgNameTests,
 )
 from ._test_core_pep_508_chaos import (
-    DistributionPEP508ChaosTests,  # noqa: F401 -- Import as part of test API
+    DistributionPEP508ChaosTests,
 )
+from ._test_import_used_in_test import check_imported_cases
 
 # TODO: move version normalization tests into a module and import here
+
+
+class TestComplianceImports(unittest.TestCase):
+    test_imported_cases = check_imported_cases(
+        ApproximatePkgNameTests,
+        NormalizePkgNameTests,
+        DistributionPEP508ChaosTests,
+    )
+
 
 if __name__ == "__main__":
     # Run tests with unittest

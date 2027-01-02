@@ -36,14 +36,24 @@ This module tests the internal output components and their helpers.
 
 from . import unittest
 from ._test_distribution_core_chaos import (
-    DistributionCoreChaosTests,  # noqa: F401 -- Import as part of test API
+    DistributionCoreChaosTests,
 )
+from ._test_import_used_in_test import check_imported_cases
 
 # MARK: Test Classes
 from ._test_output_tables import (
-    CreateLicensesTableHelperTests,  # noqa: F401 -- Import as part of test API
-    CreateSummaryTableTests,  # noqa: F401 -- Import as part of test API
+    CreateLicensesTableHelperTests,
+    CreateSummaryTableTests,
 )
+
+
+class TestOutputImports(unittest.TestCase):
+    test_imported_cases = check_imported_cases(
+        DistributionCoreChaosTests,
+        CreateLicensesTableHelperTests,
+        CreateSummaryTableTests,
+    )
+
 
 if __name__ == "__main__":
     # Run tests with unittest
