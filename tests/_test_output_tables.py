@@ -467,6 +467,88 @@ class CreateSummaryTableTests(unittest.TestCase):
             self.assertEqual(get_output_fields(args), ["Count", "License"])
             return create_output_string(args)
 
+    def test_without_names_and_versions_summarizes_by_count(self) -> None:
+        args = create_parser().parse_args(
+            [
+                "--without-names",
+                "--without-versions",
+                "--format=json",
+                "--order=count",
+            ]
+        )
+        with patch(
+            "piplicenses.output.tables.get_packages",
+            return_value=iter(self._PACKAGES),
+        ):
+            self.assertEqual(
+                json.loads(create_output_string(args)),
+                [
+                    {"Count": count, "License": license}
+                    for count, license in self._BY_COUNT
+                ],
+            )
+        self.assertEqual(piplicenses.output.create_warn_string(args), "")
+
+    def test_without_names_alone_keeps_names_and_warns(self) -> None:
+        parser = create_parser()
+        args = parser.parse_args(["--without-names"])
+        self.assertEqual(
+            get_output_fields(args), get_output_fields(parser.parse_args([]))
+        )
+        self.assertIn("--summary", piplicenses.output.create_warn_string(args))
+        summary = parser.parse_args(["--summary", "--without-names"])
+        self.assertEqual(piplicenses.output.create_warn_string(summary), "")
+
+    def test_without_names_respects_config_overrides(self) -> None:
+        with patch(
+            "piplicenses.cli.load_config_from_file",
+            return_value={"without-names": True, "without-versions": True},
+        ):
+            parser = create_parser()
+        args = parser.parse_args([])
+        self.assertEqual(get_output_fields(args), ["Count", "License"])
+        args = parser.parse_args(["--with-versions"])
+        self.assertIn("Name", get_output_fields(args))
+        self.assertIn("--summary", piplicenses.output.create_warn_string(args))
+        args = parser.parse_args(["--with-names"])
+        self.assertIn("Name", get_output_fields(args))
+        self.assertNotIn("Version", get_output_fields(args))
+        self.assertEqual(piplicenses.output.create_warn_string(args), "")
+        args = parser.parse_args(
+            ["--with-names", "--with-versions", "--summary"]
+        )
+        self.assertEqual(get_output_fields(args), ["Count", "License"])
+        self.assertEqual(piplicenses.output.create_warn_string(args), "")
+
+    def test_without_names_file_flags_in_any_order(self) -> None:
+        parser = create_parser()
+        for flag in ("--with-authors-files", "--with-authors-paths"):
+            for mode in (
+                ("--summary",),
+                ("--without-names", "--without-versions"),
+            ):
+                for argv in permutations((*mode, flag)):
+                    with self.subTest(argv=argv):
+                        args = parser.parse_args(argv)
+                        self.assertEqual(
+                            get_output_fields(args), ["Count", "License"]
+                        )
+
+    def test_without_names_opt_out_restores_file_validation(self) -> None:
+        with patch(
+            "piplicenses.cli.load_config_from_file",
+            return_value={"without-names": True, "without-versions": True},
+        ):
+            parser = create_parser()
+        self.assertEqual(
+            get_output_fields(parser.parse_args(["--with-authors-files"])),
+            ["Count", "License"],
+        )
+        for flag in ("--with-names", "--with-versions"):
+            with self.subTest(flag=flag), self.assertRaises(SystemExit) as err:
+                parser.parse_args(["--with-authors-files", flag])
+            self.assertEqual(err.exception.code, 2)
+
     def test_summary_values_stay_under_their_field_name(self) -> None:
         for field_names in permutations(("Count", "License")):
             with self.subTest(field_names=field_names):

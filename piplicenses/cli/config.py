@@ -694,6 +694,7 @@ class Configuration(argparse.Namespace):
     packages: set[str] = field(default_factory=set)
     warn_on: set[str] = field(default_factory=set)
     allow_packages: set[str] = field(default_factory=set)
+    without_names: bool = False
 
     def __post_init__(self) -> None:
         # Ensure values passed via __init__ are normalized to sets. Dataclass __init__
@@ -1045,6 +1046,7 @@ class Configuration(argparse.Namespace):
             # "global_paths",  # optional bool
             "filter_strings",
             "partial_match",
+            "without_names",
             "without_versions",
         }
         inversions = {

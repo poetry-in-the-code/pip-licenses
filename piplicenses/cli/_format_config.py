@@ -468,17 +468,13 @@ def _category_paths_state(
 # uses
 # _effective_bool
 def _summary_active(args: argparse.Namespace) -> bool:
-    """Check if summary mode is active or not.
-
-    value is True => summary is active (return True)
-    value is False => summary is disabled (return False)
-    value is None => summary is not set (also return False)
-
-    Not part of the public API.
-    """
-    # Note:  summary is not prefixed so no need to reduce via reduce_to_config_form
-    return (
-        bool(_effective_bool(args=args, dest="summary", default=None)) is True
+    """Resolve explicit and implicit summary mode after option overrides."""
+    return bool(
+        _effective_bool(args, "summary")
+        or (
+            _effective_bool(args, "without_names")
+            and _effective_bool(args, "without_versions")
+        )
     )
 
 
@@ -844,7 +840,7 @@ def _resolve_category_format(
     # Every category starts with the summary reset. Do not return here:
     # later rules still apply, and validation checks whether the final state
     # conflicts with --summary.
-    if _state("summary") is True:
+    if _summary_active(args):
         current = FileFormat.SHOW_NONE
 
     # Rule effects, in the order documented in GHI #375.

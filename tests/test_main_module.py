@@ -337,6 +337,20 @@ class MainFunctionTests(unittest.TestCase):
                 mainmod.main()
             self.assertEqual(exc_info.exception.code, 0)
 
+    def test_without_names_warns_when_saving_a_report(self) -> None:
+        stderr = io.StringIO()
+        with (
+            patch.object(
+                mainmod, "create_output_string", return_value="report"
+            ),
+            patch.object(mainmod, "save_if_needs", side_effect=SystemExit(0)),
+            redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as saved,
+        ):
+            mainmod.main(argv=["--without-names", "--output-file", "out.txt"])
+        self.assertEqual(saved.exception.code, 0)
+        self.assertEqual(stderr.getvalue().count("--summary"), 1)
+
     def test_main_warn_string_returns_zero_for_6_x_versions(self) -> None:
         """Warnings should return zero for beta/dev version strings containing `6.0.`."""
         _, save_state, parser = install_main_stubs(warn_string="warning")

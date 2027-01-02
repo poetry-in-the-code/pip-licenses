@@ -61,6 +61,8 @@ from .._static_types_bridge import (
 from ._argparse_bridge import (
     argparse,
 )
+from ._format_config import _summary_active as _use_summary
+from ._format_config import validate_file_format_namespace
 from ._mutually_exclusive_toggle import (
     add_all_toggle_argument_groups,
 )
@@ -81,9 +83,10 @@ from .config import (
 # TODO: this is used elsewhere
 # perhaps, this should go in sorting?
 def get_sortby(args: Configuration) -> str:
-    if args.summary and args.order == OrderArg.COUNT:
+    summary = _use_summary(args)
+    if summary and args.order == OrderArg.COUNT:
         return "Count"
-    elif args.summary or args.order == OrderArg.LICENSE:
+    elif summary or args.order == OrderArg.LICENSE:
         return "License"
     elif args.order == OrderArg.NAME:
         return "Name"
@@ -158,6 +161,18 @@ class CustomHelpFormatter(
 
 
 class CompatibleArgumentParser(argparse.ArgumentParser):
+    # A later flag can enable summary mode or undo a configured default.
+    _defer_file_format_validation = True
+
+    def parse_known_args(  # type: ignore[override]
+        self,
+        args: Union[Sequence[str], None] = None,
+        namespace: Union[argparse.Namespace, None] = None,
+    ) -> tuple[argparse.Namespace, list[str]]:
+        ns, rest = super().parse_known_args(args, namespace)
+        validate_file_format_namespace(self, ns)
+        return ns, rest
+
     def parse_args(  # type: ignore[override]
         self,
         args: Union[Sequence[str], None] = None,
@@ -766,8 +781,10 @@ def create_parser(
             ),  # kept for backwards compatibility
         ),
         hide_version_default=config_from_file.get(
-            "without-version",
-            _migrate_no_version_helper(config_from_file),
+            "without-versions",
+            config_from_file.get(
+                "without-version", _migrate_no_version_helper(config_from_file)
+            ),
         ),
         filter_string_default=config_from_file.get("filter-strings", False),
         filter_code_default=config_from_file.get("filter-code-page", "latin1"),
@@ -783,7 +800,8 @@ def create_parser(
         "--summary",
         action="store_true",
         default=config_from_file.get("summary", False),
-        help="dump summary of each license",
+        help="dump a summary of each license. Equivalent to combining "
+        "--without-names and --without-versions.",
     )
     mode_options.add_argument(
         "--output-file",
@@ -821,6 +839,9 @@ def create_parser(
 
     license_file_options = add_all_toggle_argument_groups(  # type: ignore[assignment]
         some_parser=license_file_options,
+    )
+    parser.set_defaults(
+        without_names=config_from_file.get("without-names", False)
     )
     if "6.0." in __version__:
         license_file_options.add_argument(

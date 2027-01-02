@@ -140,6 +140,8 @@ demo$ pip-licenses
 | `--order` | `name`, `license`, `author`, `url`, `count` | `name` | Column used to sort the output. |
 | `--format` | `plain`, `plain-vertical`, `markdown`, `rst`, `confluence`, `html`, `json`, `json-license-finder`, `csv` | `plain` | Output format of the report. |
 | `--summary` | None (_flag takes no values_) | off | Output a count summary per license instead of a package list. |
+| `--without-versions` | None (_flag takes no values_) | off | Omit package versions. |
+| `--without-names` | None (_flag takes no values_) | off | Combine with `--without-versions` to produce a license summary. |
 | `--output-file` | path | stdout | Write the result to the given file path. |
 | `--ignore-packages` | package names | none | Exclude the listed packages from the output. |
 | `--packages` | package names | all | Limit the output to the listed packages only. |
@@ -483,6 +485,12 @@ documentation is licensed as follows:
 #### Option: summary
 
 When executed with the `--summary` option, you can output a summary of each license.
+
+Using `--without-names --without-versions` produces the same summary.
+Using `--without-names` alone keeps the package names and prints a warning,
+because only a summary can omit package names.
+Use `--with-names` to override `without-names = true` in `pyproject.toml`.
+An explicit `--summary` still takes precedence.
 
 [Example 30](./docs/examples/30-option/30-option-summary.md)
 

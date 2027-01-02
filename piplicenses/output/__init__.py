@@ -62,6 +62,7 @@ from ..cli import (
     Configuration,
     FormatArg,  # used by create_output_string
     FromArg,  # used by get_output_fields
+    _use_summary,
     get_sortby,
 )
 from ..sorting import (
@@ -100,7 +101,7 @@ from .tables import (
 
 
 def get_output_fields(args: Configuration) -> list[str]:
-    if args.summary:
+    if _use_summary(args):
         # unordered set: the column order is chosen here, at output
         return sorted(SUMMARY_OUTPUT_FIELDS)
 
@@ -126,7 +127,6 @@ def get_output_fields(args: Configuration) -> list[str]:
     )
     if args.without_versions:
         output_fields.remove("Version")
-        # TODO: if args.without_names: return list(SUMMARY_OUTPUT_FIELDS)
 
     # see PEP-387
     # see https://docs.python.org/3/library/exceptions.html#PendingDeprecationWarning
@@ -241,7 +241,7 @@ def _create_stable_table_id(table_as_string: str) -> str:
 def create_output_string(args: Configuration) -> str:
     output_fields = get_output_fields(args)
 
-    if args.summary:
+    if _use_summary(args):
         table = create_summary_table(args)
     else:
         table = create_licenses_table(args, output_fields)
@@ -265,6 +265,16 @@ def create_output_string(args: Configuration) -> str:
         return table.get_string(fields=output_fields, sortby=sortby)
 
 
+def _without_names_warning(args: Configuration) -> str:
+    if not getattr(args, "without_names", False) or _use_summary(args):
+        return ""
+    return output_colored(
+        "33",
+        "Ignoring --without-names. To omit package names, "
+        "use --summary or add --without-versions.",
+    )
+
+
 def create_warn_string(args: Configuration) -> str:
     from ..cli import FormatArg  # workaround
 
@@ -278,7 +288,10 @@ def create_warn_string(args: Configuration) -> str:
         )
         warn_messages.append(message)
 
-    if args.summary and (args.with_authors or args.with_urls):
+    if names_warning := _without_names_warning(args):
+        warn_messages.append(names_warning)
+
+    if _use_summary(args) and (args.with_authors or args.with_urls):
         message = warn(
             "When using this option, only --order=count or "
             "--order=license has an effect for the --order "

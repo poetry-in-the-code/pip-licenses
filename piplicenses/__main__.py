@@ -52,6 +52,7 @@ from .cli import (
 )
 from .cli._argparse_bridge import argparse  # just need argparse.Namespace
 from .output import (
+    _without_names_warning,
     create_output_string,
     create_warn_string,
     save_if_needs,
@@ -264,6 +265,9 @@ def main(*args: Any, **kwargs: Any) -> int:
             ) from _abort
             # GHI: 389 -- instead of just `raise` which loses some details
         else:
+            # save_if_needs exits before the usual warning path.
+            if names_warning := _without_names_warning(_config):
+                print(names_warning, file=sys.stderr)
             raise SystemExit(exit_code) from None  # mimic pre-v6.0 behavior
 
     if exit_code < 1:
