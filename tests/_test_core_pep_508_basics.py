@@ -35,6 +35,8 @@ from . import unittest
 
 
 class ApproximatePkgNameTests(unittest.TestCase):
+    """Test PEP508 fallback units"""
+
     def test_decomposes_and_normalizes_unicode_name(self) -> None:
         self.assertEqual(
             _approximate_normal_pkg_name("Café Package!"),
@@ -56,6 +58,8 @@ class ApproximatePkgNameTests(unittest.TestCase):
 
 
 class NormalizePkgNameTests(unittest.TestCase):
+    """Test Package name PEP-508 & PEP-503 normalization stuff."""
+
     def test_valid_name_is_lowercased_and_delimiters_are_normalized(
         self,
     ) -> None:

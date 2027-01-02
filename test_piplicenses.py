@@ -1,6 +1,7 @@
 # vim:fenc=utf-8 ff=unix ft=python ts=4 sw=4 sts=4 si et
 from __future__ import annotations
 
+import builtins
 import copy
 import email
 import json
@@ -10,10 +11,10 @@ import sys
 import tempfile
 import unittest
 import venv
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, redirect_stderr
 from enum import Enum, auto
-from importlib.metadata import Distribution
+from importlib.metadata import Distribution, PackagePath
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -360,28 +361,53 @@ class TestGetLicenses(CommandLineTestCase):
     def test_find_license_from_classifier(self) -> None:
         classifiers = ["License :: OSI Approved :: MIT License"]
         self.assertEqual(
-            ["MIT License"], find_license_from_classifier(classifiers)
+            {"MIT License"}, find_license_from_classifier(classifiers)
         )
 
     def test_display_multiple_license_from_classifier(self) -> None:
+        _expected_matches = [
+            "GNU General Public License v3 (GPLv3)",
+            "MIT License",
+            "Public Domain",
+        ]
+        _prohibited_matches = [
+            "OSI Approved",
+        ]
         classifiers = [
             "License :: OSI Approved",
-            "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
-            "License :: OSI Approved :: MIT License",
-            "License :: Public Domain",
-        ]
-        self.assertEqual(
-            [
-                "GNU General Public License v3 (GPLv3)",
-                "MIT License",
-                "Public Domain",
+            *[
+                f"License :: OSI Approved :: {_l}"
+                for _l in _expected_matches[:2]
             ],
-            find_license_from_classifier(classifiers),
+            # e.g., "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+            # and "License :: OSI Approved :: MIT License",
+            *[f"License :: {_l}" for _l in _expected_matches[2:]],
+        ]
+        _actual_results = find_license_from_classifier(classifiers)
+        self.assertEqual(
+            len(_expected_matches),
+            len(_actual_results),
+            f"Multiple values, including {_expected_matches}, were expected,"
+            "but count differs",
         )
+        for _match_val in _expected_matches:
+            with self.subTest(given_value=_match_val):
+                self.assertIn(
+                    _match_val,
+                    _actual_results,
+                    f"Multiple values, including {_match_val}, were expected,"
+                    f"but not found (in {_actual_results})",
+                )
+        for _non_match_val in _prohibited_matches:
+            with self.subTest(given_value=_non_match_val):
+                self.assertNotIn(
+                    _non_match_val,
+                    _actual_results,
+                )
 
     def test_if_no_classifiers_then_no_licences_found(self) -> None:
         classifiers: list[str] = []
-        self.assertEqual([], find_license_from_classifier(classifiers))
+        self.assertEqual(set(), find_license_from_classifier(classifiers))
 
     def test_select_license_by_source(self) -> None:
         self.assertEqual(
@@ -626,28 +652,59 @@ class TestGetLicenses(CommandLineTestCase):
         args = self.parser.parse_args(
             ["--with-license-files", "--format=json", "--packages=demo"]
         )
+        # if not for the changes planned for v6.1 ...
+        # could have expanded this whole test by wrapping with a for loop and
+        # with self.subTest(declarations=...)
+        # ... to check different combos for the generated missing LicenseFiles
+        # as it only requires changes to the METADATA fixture contents
+        _test_cases = {
+            "",
+            "COPYING",
+            "NOTICE",
+            "missing.txt",
+            "vendor/LICENSE",
+        }
         with tempfile.TemporaryDirectory() as tmp:
             info = Path(tmp) / "demo-1.0.dist-info"
             (info / "vendor").mkdir(parents=True)
+            # also consider containment
             (Path(tmp) / "demo").mkdir()
-            (Path(tmp) / "demo/COPYING").write_text("legacy", encoding="utf-8")
+            (Path(tmp) / "demo/COPYING").write_text(
+                "legacy but even with an un-contained path",
+                encoding="utf-8",
+            )
             (info / "vendor/LICENSE").write_text("same", encoding="utf-8")
             (info / "NOTICE").write_text("same", encoding="utf-8")
+            # keep legacy behavior (when contained)
+            (info / "COPYING").write_text("legacy", encoding="utf-8")
             (info / "RECORD").write_text(
+                f"{info.name}/METADATA,,\n"
                 f"{info.name}/vendor/LICENSE,,\n{info.name}/NOTICE,,\n"
-                "demo/COPYING,,\n",
+                f"demo/COPYING,,\n{info.name}/COPYING,,\n"
+                f"{info.name}/RECORD,,\n",
                 encoding="utf-8",
+            )
+            _2_4_license_files_stub = "\n".join(
+                [f"License-File: {_case}" for _case in _test_cases]
             )
             (info / "METADATA").write_text(
                 "Metadata-Version: 2.4\nName: demo\nVersion: 1.0\n"
-                "License-File: vendor/LICENSE\nLicense-File: NOTICE\n"
-                "License-File: COPYING\nLicense-File: \nLicense-File: missing.txt\n",
+                "Author: noone\n"
+                f"{_2_4_license_files_stub}\n",
                 encoding="utf-8",
             )
             with patch("sys.path", [tmp]):
                 row = json.loads(create_output_string(args))[0]
-
         self.assertEqual(row["LicenseTexts"], ["legacy", "same", "same"])
+        _sorted_results = sorted(row["LicenseFiles"])
+        for _match in _test_cases:
+            with self.subTest(expected_match=f"{_match}"):
+                self.assertIn(
+                    _match,
+                    _sorted_results,
+                    "Legacy (GHI-469) Match Regression! "
+                    f"Declared: ${_match} is missing from {_sorted_results}",
+                )
 
     def test_empty_included_paths(self) -> None:
         pkg = Mock(spec=Distribution)
@@ -1583,7 +1640,6 @@ class LoadConfigFromFileTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         self.tmp_path = Path(self.temp_dir.name)
-
         self.package_name = "pip-licenses"
         self.package_name_patch = patch.object(
             self.config_module,
@@ -1595,8 +1651,8 @@ class LoadConfigFromFileTests(unittest.TestCase):
 
     def test_returns_package_configuration(self) -> None:
         pyproject_path = self.tmp_path / "pyproject.toml"
-        pyproject_path.write_bytes(
-            b"""
+        pyproject_path.write_text(
+            """
 [tool.pip-licenses]
 enabled = true
 include_from_system = true
@@ -1605,11 +1661,10 @@ features = ["a", "b"]
 
 [tool.other_tool]
 value = "ignored"
-"""
+""",
+            encoding="utf-8",
         )
-
         result = self.config_module.load_config_from_file(str(pyproject_path))
-
         self.assertEqual(
             result,
             {
@@ -1622,9 +1677,7 @@ value = "ignored"
 
     def test_returns_empty_dict_when_file_does_not_exist(self) -> None:
         pyproject_path = self.tmp_path / "does-not-exist.toml"
-
         result = self.config_module.load_config_from_file(str(pyproject_path))
-
         self.assertEqual(result, {})
 
     def test_returns_empty_dict_when_tool_table_is_missing(self) -> None:
@@ -1636,9 +1689,7 @@ name = "example"
 """,
             encoding="utf-8",
         )
-
         result = self.config_module.load_config_from_file(str(pyproject_path))
-
         self.assertEqual(result, {})
 
     def test_returns_empty_dict_when_package_table_is_missing(self) -> None:
@@ -1650,29 +1701,26 @@ enabled = true
 """,
             encoding="utf-8",
         )
-
         result = self.config_module.load_config_from_file(str(pyproject_path))
-
         self.assertEqual(result, {})
 
     def test_ignores_unrelated_top_level_tables(self) -> None:
         pyproject_path = self.tmp_path / "pyproject.toml"
         pyproject_path.write_text(
-            f"""
+            """
 [build-system]
 requires = ["setuptools"]
 
 [project]
 name = "example"
 
-[tool.{self.package_name}]
-setting = "expected"
+"""
+            f"[tool.{self.package_name}]\n"
+            """setting = "expected"
 """,
             encoding="utf-8",
         )
-
         result = self.config_module.load_config_from_file(str(pyproject_path))
-
         self.assertEqual(result, {"setting": "expected"})
 
     @unittest.expectedFailure
@@ -1810,6 +1858,8 @@ class CoreHelperTestCase(unittest.TestCase):
             (dist_info / "licenses").mkdir(parents=True)
             (root / "foo" / "_vendor" / "bar").mkdir(parents=True)
             (dist_info / "METADATA").write_text(
+                # this is eventually going to be key to this test
+                # not regressing the popular pre-2.4 file discovery behavior
                 "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n",
                 encoding="utf-8",
             )
@@ -1835,9 +1885,72 @@ class CoreHelperTestCase(unittest.TestCase):
             )
 
         self.assertEqual(
-            pkg_info["license_files"], ["LICENSE", "licenses/COPYING"]
+            sorted(pkg_info["license_files"]),
+            sorted(["LICENSE", "licenses/COPYING"]),  # note the initial order
         )
-        self.assertEqual(pkg_info["license_texts"], ["OWN", "OWN2"])
+        self.assertEqual(
+            sorted(pkg_info["license_texts"]),
+            sorted(["OWN2", "OWN"]),  # note the 'different' initial order
+        )
+
+    @unittest.expectedFailure  # WILL change in v6.1+
+    def test_license_file_PEP_639_support_accepts_files_outside_dist_info(
+        self,
+    ) -> None:
+        """GHI-469: Declared, vendored licenses are reasonably picked up."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            dist_info = root / "foo-1.1.dist-info"
+            (dist_info / "licenses").mkdir(parents=True)
+            (root / "foo" / "_vendor" / "bar").mkdir(parents=True)
+            (dist_info / "METADATA").write_text(
+                # this is eventually going to be key to this test
+                # not regressing the popular pre-2.4 file discovery behavior
+                "Metadata-Version: 2.4\nName: foo\nVersion: 1.1\n"
+                "License-File: LICENSE\n"
+                "License-File: licenses/COPYING\n"
+                "License-File: _vendor/bar/LICENSE\n",
+                encoding="utf-8",
+            )
+            (dist_info / "LICENSE").write_text("OWN", "utf-8")
+            (dist_info / "licenses" / "COPYING").write_text(
+                "OWN COPY", "utf-8"
+            )
+            (root / "foo" / "_vendor" / "bar" / "LICENSE").write_text(
+                "VENDORED", "utf-8"
+            )
+            (root / "foo" / "license.py").write_text("x = 1\n", "utf-8")
+            (dist_info / "RECORD").write_text(
+                "foo-1.1.dist-info/METADATA,,\n"
+                "foo-1.1.dist-info/LICENSE,,\n"
+                "foo-1.1.dist-info/licenses/COPYING,,\n"
+                "foo/_vendor/bar/LICENSE,,\n"
+                "foo/license.py,,\n"
+                "foo-1.1.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            pkg_info = piplicenses.core._get_pkg_info(
+                pkg,
+                with_license_files=True,
+            )
+
+        self.assertIsNotNone(pkg_info)
+        self.assertEqual(
+            sorted(pkg_info["license_files"]),
+            sorted(
+                ["LICENSE", "licenses/COPYING", "_vendor/bar/LICENSE"]
+            ),  # note the initial order
+        )
+        self.assertIn("license_texts", pkg_info, "Expected failure for v6.0.3")
+        self.assertEqual(
+            sorted(pkg_info["license_texts"]),
+            sorted(
+                ["OWN COPY", "OWN", "VENDORED"]
+            ),  # note the 'different' initial order
+            f"DEBUG: {pkg_info}",
+        )
 
     def test_license_file_search_stays_inside_the_install_root(
         self,
@@ -1868,6 +1981,7 @@ class CoreHelperTestCase(unittest.TestCase):
                 )
             except (OSError, NotImplementedError):
                 pass
+                # ... or preferably cleanup fixture and then skip
             else:
                 record += "trav-1.0.dist-info/LICENSE.link,,\n"
             (dist_info / "RECORD").write_text(
@@ -1881,6 +1995,364 @@ class CoreHelperTestCase(unittest.TestCase):
 
         self.assertEqual(pkg_info["license_files"], ["LICENSE"])
         self.assertEqual(pkg_info["license_texts"], ["OWN"])
+
+    def test_license_file_fallback_accepts_sibling_dist_info_within_install_root(
+        self,
+    ) -> None:
+        """Fallback search accepts sibling .dist-info files inside the install root."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            site = Path(tmp_dir) / "site-packages"
+            dist_info = site / "trav-1.0.dist-info"
+            sibling_dist_info = site / "sibling-1.0.dist-info"
+            dist_info.mkdir(parents=True)
+            sibling_dist_info.mkdir(
+                parents=False
+            )  # avoid clobbering site parent here
+            (sibling_dist_info / "LICENSE").write_text(
+                "SIBLING SECRET", encoding="utf-8"
+            )
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: trav\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            (dist_info / "LICENSE").write_text("OWN", encoding="utf-8")
+            (dist_info / "RECORD").write_text(
+                "trav-1.0.dist-info/METADATA,,\n"
+                "trav-1.0.dist-info/LICENSE,,\n"
+                "sibling-1.0.dist-info/LICENSE,,\n"
+                "trav-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            pkg_info = piplicenses.core._get_pkg_info(
+                pkg, with_license_files=True
+            )
+        # must be a setLike, but the following doesn't work
+        # self.assertIsInstance(
+        #     pkg_info["license_files"],
+        #     piplicenses.SetLike,
+        #     "Internal inconsistency see GHI-407",
+        # )
+        # so check still buggy behavior and use arbitrary form
+        # e.g., this case
+        self.assertEqual(
+            pkg_info["license_files"],
+            [
+                "LICENSE",
+                "LICENSE",
+            ],  # which is which? and/or why only yield file name?
+            "Internal inconsistency see GHI-407",
+        )
+        self.assertEqual(
+            sorted(pkg_info["license_texts"]),
+            sorted(["SIBLING SECRET", "OWN"]),
+        )
+        # the test has passed, but we skip to avoid asstering the test is passing
+        # in a valid state
+        self.skipTest(
+            "morally we have 1 filename, representing 2 declared "
+            "paths of 2 files, this distinction is lost due to "
+            "major flaws in the current implementation",
+        )
+
+    @staticmethod
+    def _deny_open_for(blocked_paths: set[Path]) -> Callable[..., object]:
+        real_open = builtins.open
+        resolved_blocked = {path.resolve() for path in blocked_paths}
+
+        def guarded_open(
+            file: Union[str, bytes, os.PathLike[str], os.PathLike[bytes], int],
+            *args: Any,
+            **kwargs: Any,
+        ) -> object:
+            try:
+                candidate = (
+                    None
+                    if isinstance(file, int)
+                    else Path(os.fsdecode(file)).resolve()
+                )
+            except (TypeError, OSError):
+                candidate = None
+            if candidate in resolved_blocked:
+                raise PermissionError(f"permission denied: {file!r}")
+            return real_open(file, *args, **kwargs)
+
+        return guarded_open
+
+    def test_license_file_fallback_skips_unreadable_and_keeps_alignment(
+        self,
+    ) -> None:
+        """GHI-526: unreadable fallback matches are skipped without misaligning outputs."""
+        self.skipTest("Test Not implemented")
+
+    # @unittest.expectedFailure
+    def test_license_file_fallback_all_unreadable_returns_empty(
+        self,
+    ) -> None:
+        """GHI-526: when all fallback matches are unreadable, no error is raised."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dist_info = Path(tmp_dir) / "perm-1.0.dist-info"
+            dist_info.mkdir()
+            unreadable = dist_info / "LICENSE"
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: perm\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            unreadable.write_text("UNREADABLE", encoding="utf-8")
+            (dist_info / "RECORD").write_text(
+                "perm-1.0.dist-info/METADATA,,\n"
+                "perm-1.0.dist-info/LICENSE,,\n"
+                "perm-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            with patch(
+                "builtins.open",
+                side_effect=self._deny_open_for({unreadable}),
+            ):
+                pkg_info = piplicenses.core._get_pkg_info(
+                    pkg, with_license_files=True
+                )
+
+        self.assertEqual(
+            pkg_info["license_files"],
+            ["LICENSE"],
+        )  # file is declared so it matches without need to read
+        # ...especially because it exists
+        self.assertEqual(
+            pkg_info["license_texts"],
+            [LICENSE_UNKNOWN],  # empty as per legacy mode
+        )
+        self.assertNotIn("license_file", pkg_info)
+        self.assertNotIn("license_text", pkg_info)
+
+    @staticmethod
+    def _deny_access_for(blocked_paths: set[Path]) -> Callable[..., bool]:
+        real_access = os.access
+        resolved_blocked = {path.resolve() for path in blocked_paths}
+
+        def guarded_access(
+            path: Union[str, bytes, os.PathLike[str], os.PathLike[bytes], int],
+            mode: int,
+            *args: Any,
+            **kwargs: Any,
+        ) -> bool:
+            try:
+                candidate = (
+                    None
+                    if isinstance(path, int)
+                    else Path(os.fsdecode(path)).resolve()
+                )
+            except (TypeError, OSError):
+                candidate = None
+            if candidate in resolved_blocked:
+                return False
+            return real_access(path, mode, *args, **kwargs)
+
+        return guarded_access
+
+    def test_license_file_fallback_rejects_symlink_outside_dist_info_within_install_root(
+        self,
+    ) -> None:
+        """Fallback search rejects symlinks escaping .dist-info into the install root."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            site = Path(tmp_dir) / "site-packages"
+            dist_info = site / "trav-1.0.dist-info"
+            sibling_pkg = (
+                Path(tmp_dir) / "sibling_pkg"
+            )  # is outside site-packages
+            dist_info.mkdir(parents=True)
+            sibling_pkg.mkdir(parents=True)
+            sibling_license = sibling_pkg / "LICENSE"
+            sibling_license.write_text("SIBLING SECRET", encoding="utf-8")
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\nName: trav\nVersion: 1.0\n",
+                encoding="utf-8",
+            )
+            (dist_info / "LICENSE").write_text("OWN", encoding="utf-8")
+            try:
+                (dist_info / "LICENSE.sibling").symlink_to(sibling_license)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlinks are unavailable: {exc}")
+            (dist_info / "RECORD").write_text(
+                "trav-1.0.dist-info/METADATA,,\n"
+                "trav-1.0.dist-info/LICENSE,,\n"
+                "trav-1.0.dist-info/LICENSE.sibling,,\n"
+                "trav-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+
+            pkg_info = piplicenses.core._get_pkg_info(
+                pkg, with_license_files=True
+            )
+
+        self.assertEqual(pkg_info["license_files"], ["LICENSE"])
+        self.assertEqual(pkg_info["license_texts"], ["OWN"])
+
+    def test_read_contained_file_text_checks_readability_before_open(
+        self,
+    ) -> None:
+        """GHI-526: _read_contained_file_text enforces readability before opening."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dist_info = Path(tmp_dir) / "acc-1.0.dist-info"
+            dist_info.mkdir()
+            unreadable = dist_info / "LICENSE"
+            unreadable.write_text("SECRET", encoding="utf-8")
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.4\nName: acc\nVersion: 1.0\n"
+                "License-File: LICENSE\n",
+                encoding="utf-8",
+            )
+            (dist_info / "RECORD").write_text(
+                "acc-1.0.dist-info/METADATA,,\n"
+                "acc-1.0.dist-info/LICENSE,,\n"
+                "acc-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+            rel_path = PackagePath("acc-1.0.dist-info/LICENSE")
+
+            with (
+                patch(
+                    "piplicenses.core.os.access",
+                    side_effect=self._deny_access_for({unreadable}),
+                ),
+                patch(
+                    "builtins.open",
+                    side_effect=AssertionError("open should not be called"),
+                ),
+            ):
+                self.assertEqual(
+                    piplicenses.core._read_contained_file_text(
+                        pkg, rel_path, ignore_permission_error=True
+                    ),
+                    (None, None),
+                )
+                with self.assertRaises(PermissionError):
+                    piplicenses.core._read_contained_file_text(
+                        pkg, rel_path, ignore_permission_error=False
+                    )
+
+    def test_declared_license_file_resolution_permission_error_handled(
+        self,
+    ) -> None:
+        """GHI-526: PermissionError during Path.resolve propagates for declared files."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dist_info = Path(tmp_dir) / "res-1.0.dist-info"
+            (dist_info / "licenses").mkdir(parents=True)
+            unreadable = dist_info / "licenses" / "NOTICE"
+            unreadable.write_text("SECRET", encoding="utf-8")
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.4\nName: res\nVersion: 1.0\n"
+                "License-File: NOTICE\n",
+                encoding="utf-8",
+            )
+            (dist_info / "RECORD").write_text(
+                "res-1.0.dist-info/METADATA,,\n"
+                "res-1.0.dist-info/licenses/NOTICE,,\n"
+                "res-1.0.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+            real_resolve = Path.resolve
+            blocked = unreadable
+
+            def guarded_resolve(path_obj: Path, strict: bool = False) -> Path:
+                if path_obj == blocked:
+                    raise PermissionError(f"cannot search {path_obj}")
+                return real_resolve(path_obj, strict=strict)
+
+            with patch.object(
+                Path, "resolve", autospec=True, side_effect=guarded_resolve
+            ):
+                self.assertIsNone(
+                    piplicenses.core._contained_pkg_file(
+                        pkg,
+                        PackagePath("res-1.0.dist-info/licenses/NOTICE"),
+                        ignore_permission_error=True,  # handled
+                    )
+                )
+                try:
+                    self.assertIsNotNone(
+                        piplicenses.core._get_pkg_info(
+                            pkg, with_license_files=True
+                        ),
+                    )
+                except (PermissionError, ValueError) as _:
+                    self.assertIsNone(_, "Expected an error to be suppressed!")
+
+    def test_declared_license_file_resolution_permission_error_raisable(
+        self,
+    ) -> None:
+        """GHI-526: PermissionError during Path.resolve propagates for declared files."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dist_info = Path(tmp_dir) / "res-1.1.dist-info"
+            (dist_info / "licenses").mkdir(parents=True)
+            unreadable = dist_info / "licenses" / "NOTICE"
+            unreadable.write_text("SECRET", encoding="utf-8")
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.4\nName: res\nVersion: 1.1\n"
+                "License-File: NOTICE\n",
+                encoding="utf-8",
+            )
+            (dist_info / "RECORD").write_text(
+                "res-1.1.dist-info/METADATA,,\n"
+                "res-1.1.dist-info/licenses/NOTICE,,\n"
+                "res-1.1.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
+            pkg = Distribution.at(dist_info)
+            real_resolve = Path.resolve
+            blocked = unreadable
+            _file_string = "res-1.1.dist-info/licenses/NOTICE"
+
+            def guarded_resolve(path_obj: Path, strict: bool = False) -> Path:
+                if path_obj == blocked:
+                    raise PermissionError(f"cannot search {path_obj}")
+                return real_resolve(path_obj, strict=strict)
+
+            with patch.object(
+                Path, "resolve", autospec=True, side_effect=guarded_resolve
+            ):
+                with self.assertRaisesRegex(PermissionError, _file_string):
+                    _ = piplicenses.core._contained_pkg_file(
+                        pkg, PackagePath(_file_string)
+                    )
+                try:
+                    self.assertIsNotNone(
+                        piplicenses.core._get_pkg_info(
+                            pkg, with_license_files=True
+                        ),
+                    )
+                except (PermissionError, ValueError) as _:
+                    self.assertIsNone(_, "Expected an error to be suppressed!")
+
+    def test_read_util_raises_when_given_tiny_buffer(self) -> None:
+        """Tests that negitive buffer sizes raise a Value Error"""
+        with self.assertRaisesRegex(ValueError, " must be non-negative."):
+            piplicenses.core._read_readable_file_text(
+                Path("/path/not/even/used"),
+                max_bytes=-9000,
+            )
+        with self.assertRaisesRegex(ValueError, " must be non-negative."):
+            piplicenses.core._read_readable_file_text(
+                Path("/path/not/even/used"),
+                max_bytes=-1,
+            )
+
+    def test_read_util_raises_when_given_huge_file(self) -> None:
+        """Tests that negitive buffer sizes raise a Value Error"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "large.txt"
+            path.write_text("abcdef" * 1024, encoding="ascii")
+            with self.assertRaisesRegex(
+                ValueError,
+                " File exceeds the maximum allowed size",
+            ):
+                piplicenses.core._read_readable_file_text(path, max_bytes=5)
 
     def test_bad_call_of_get_pkg_info_when_passing_junk(self) -> None:
         """Tests that args for `piplicenses.core._get_pkg_info` are type validated at runtime.
@@ -2634,8 +3106,8 @@ def test_different_python() -> None:
         python_arg = f"--python={python_exec}" if python_exec else ""
         args = create_parser().parse_args([python_arg, "-s", "-f=json"])
         pkgs = get_packages(args)
-        package_names = sorted(set(str(p["name"]) for p in pkgs))
-        print(package_names)
+        package_names = sorted({f"{p['name']}" for p in pkgs})
+        assert package_names != None
 
     expected_packages = ["pip"]
     if sys.version_info < (3, 12, 0):

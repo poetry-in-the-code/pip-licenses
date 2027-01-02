@@ -33,15 +33,13 @@ To be documented?
 See [GHI-360](https://github.com/poetry-in-the-code/pip-licenses/issues/360).
 """
 
-from typing import (
-    Literal,  # after python 3.11 see LiteralString too
-    TypedDict,
-    Union,
-)
-
 from .. import (
     __pkgname__,  # noqa: F401 -- Re-export as part of internal typing API
     __version__,
+)
+from .._static_types_bridge import (
+    Literal,  # after python 3.11 see LiteralString too
+    ToggleFlagMap,
 )
 from ._format_nomenclature import (
     FORMAT_DISABLE_PREFIX,
@@ -74,7 +72,7 @@ _LONG_ARG_PREFIX: str = f"{_ARG_PREFIX}{_ARG_PREFIX}"  # e.g., two dashes
 # UNUSED
 # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
 _scope_primitives: list[
-    Literal["global", "fields", "contents", "files", "paths"]
+    Literal["global", "fields", "contents", "files", "paths"]  # noqa: F821 -- some linters get lost
 ] = [
     "global",
     "fields",
@@ -134,14 +132,11 @@ _FORMAT_FLAG_BASE_GROUP_D: set[str] = {
 
 
 # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
-class ToggleFlagMap(TypedDict):
-    enable: str
-    disable: str
-    initial: Union[bool, None]
-    config_dest: str
+_pipl_type_CLI_FlagMap = dict[str, ToggleFlagMap]
+"""Internal Type hint."""
 
 
-FORMAT_DATA_FLAGS_MAP: dict[str, ToggleFlagMap] = {
+FORMAT_DATA_FLAGS_MAP: _pipl_type_CLI_FlagMap = {
     **{
         f"{_s_base}": {
             "enable": FORMAT_SUPPRESS_ON.substitute(
@@ -203,7 +198,7 @@ _FORMAT_FLAG_BASE_GROUP_F: set[str] = {
 """Other flags that can toggle via enable/disable for files and/or paths."""
 
 
-FORMAT_FILES_FLAGS_MAP: dict[str, ToggleFlagMap] = {
+FORMAT_FILES_FLAGS_MAP: _pipl_type_CLI_FlagMap = {
     **{
         f"{_f_base}-{FORMAT_FILES_SUFFIX}": {
             "enable": FORMAT_OVERRIDE_FIELD_ON.substitute(
@@ -238,7 +233,7 @@ FORMAT_FILES_FLAGS_MAP: dict[str, ToggleFlagMap] = {
 }
 
 
-FORMAT_PATHS_FLAGS_MAP: dict[str, ToggleFlagMap] = {
+FORMAT_PATHS_FLAGS_MAP: _pipl_type_CLI_FlagMap = {
     **{
         f"{_p_base}-{FORMAT_PATHS_SUFFIX}": {
             "enable": FORMAT_OVERRIDE_FIELD_ON.substitute(
@@ -273,7 +268,7 @@ FORMAT_PATHS_FLAGS_MAP: dict[str, ToggleFlagMap] = {
 }
 
 
-FORMAT_TOGGLE_FLAGS_MAP: dict[str, ToggleFlagMap] = {
+FORMAT_TOGGLE_FLAGS_MAP: _pipl_type_CLI_FlagMap = {
     **FORMAT_DATA_FLAGS_MAP,
     **FORMAT_FILES_FLAGS_MAP,
     **FORMAT_PATHS_FLAGS_MAP,

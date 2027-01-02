@@ -30,9 +30,12 @@ pip-licenses.core
 
 The core of the pip-licenses module.
 
-To be documented.
+To be documented (better).
 """
 
+import errno
+import os  # only for _read_readable_file_text -- should move to bridge import
+import stat  # only for _read_readable_file_text -- should move to bridge import
 import sys
 from collections.abc import (
     Callable,
@@ -48,16 +51,8 @@ from importlib.metadata import (
     Distribution,
     PackagePath,
 )
-from typing import (
-    # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
-    Any,
-    Union,
-    # NullableStr = Union[str, None]
-    # strs = Union[str, list[str]]
-    cast,
-)
 
-from . import (
+from .. import (
     FALLBACK_URL_KEY,
     FILE_MISSING,
     KNOWN_URL_SUB_KEYS,
@@ -68,7 +63,6 @@ from . import (
     LICENSE_BY_OTHER_FILE_PATTERN,
     LICENSE_UNKNOWN,
     PEP735_URL_KEY,
-    TYPE_CHECKING,  # noqa: F401 -- Re-export as part of our internal typing API
     Path,  # from pathlib import Path
     __pkgname__,
     __version__,  # Re-export as part of data API (also used below)
@@ -78,22 +72,30 @@ from . import (
     normalize_version,
     re,  # import re
 )
-from ._license_expressions import parse_spdx_expression
-from .cli import (
+from .._static_types_bridge import (
+    # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
+    Any,
+    FalseDichotomy,
+    SetLike,
+    Union,
+    # NullableStr = Union[str, None]
+    # NullableStrList,
+    # strs = Union[str, list[str]]
+    cast,
+)
+from ..cli import (
     Configuration,
     FromArg,
-    # TODO: should import getRegexForExtraFiles (from .cli._search_config)
+    # TODO: should import getRegexForExtraFiles (from ..cli._search_config)
 )
-from .sorting import (
-    SetLike,
+from ..sorting import (
     case_insensitive_partial_match_set_diff,
     case_insensitive_partial_match_set_intersect,
     case_insensitive_set_diff,
     case_insensitive_set_intersect,
 )
-
-# See https://github.com/poetry-in-the-code/pip-licenses/issues/360
-NullableStrList = Union[list[Union[str, None]], None]
+from ._cwe_1287_guard import validate_cwe_1287_args
+from ._license_expressions import parse_spdx_expression
 
 SYSTEM_PACKAGES: list[str] = [
     __pkgname__,
@@ -111,7 +113,9 @@ if sys.version_info < (3, 11):
     SYSTEM_PACKAGES.append("tomli")
 
 
-def extract_urls(metadata: Message) -> dict[str, Union[str, list[str], None]]:
+def extract_urls(
+    metadata: Message,
+) -> dict[str, Union[str, SetLike[str], None]]:
     """Extract normalized project URLs from message metadata.
 
     This scans all `Project-URL` entries in the given metadata object and
@@ -174,7 +178,7 @@ def extract_urls(metadata: Message) -> dict[str, Union[str, list[str], None]]:
         >>> extract_urls(metadata)
         {'source': None}
     """
-    _urls: dict[str, Union[str, list[str], None]] = {}
+    _urls: dict[str, Union[str, SetLike[str], None]] = {}
     for entry in metadata.get_all(PEP735_URL_KEY, []):
         key, value = entry.split(",", 1)
         _norm_key: str = key.strip().lower()
@@ -215,10 +219,12 @@ def extract_homepage(metadata: Message) -> Union[str, None]:
                     by raising.
     """
     # Morally, this should be typed as a dict[str, str | list[str]] (but we'll handle None too)
-    candidates: dict[str, Union[str, list[str], None]] = extract_urls(metadata)
+    candidates: dict[str, Union[str, SetLike[str], None]] = extract_urls(
+        metadata
+    )
 
     def _help_get_first_of_many(
-        raw_input: Union[str, list[str], None],
+        raw_input: Union[str, SetLike[str], None],
     ) -> Union[str, None]:
         """Selects a up to a single string from the given input.
 
@@ -228,8 +234,8 @@ def extract_homepage(metadata: Message) -> Union[str, None]:
         Pseudo-logic:
           A. Unless the input is non-None, just return None.
           B. If input is a string, then just return the input string.
-          C. Otherwise if input is a list and has at least one value,
-             then return the first value as a string.
+          C. Otherwise if input is a SetLike and has at least one value,
+             then return one of those values as a string.
           D. Otherwise raise a ValueError (likely a regression)
 
         Args:
@@ -246,16 +252,19 @@ def extract_homepage(metadata: Message) -> Union[str, None]:
         if raw_input is not None:
             if isinstance(raw_input, str):
                 return raw_input
-            elif raw_input[0]:
-                return cast(
-                    str, raw_input[0]
-                )  # overkill explicit cast (for linters)
-            else:  # pragma: no cover
-                raise ValueError(
-                    "BUG-242: If you encounter this error, please file a regression bug."
-                    "You have found a regression bug caused by changes introduced by "
-                    "[GHI #242](https://github.com/poetry-in-the-code/pip-licenses/issues/242)"
-                ) from None
+            else:
+                _raw_next = next(iter(raw_input))
+                if _raw_next and isinstance(_raw_next, str):  # re-cast to list
+                    return cast(
+                        str, _raw_next
+                    )  # overkill explicit cast (for linters)
+                else:  # pragma: no cover
+                    raise ValueError(
+                        # added as part of 242 and updated as part of work on 395
+                        "BUG-395: If you encounter this error, please file a regression bug."
+                        "You have found a regression bug caused by changes introduced by "
+                        "[GHI #395](https://github.com/poetry-in-the-code/pip-licenses/issues/395)"
+                    ) from None
         return None
 
     # start with Core Metadata 1.2 (PEP 753)
@@ -285,21 +294,125 @@ def extract_homepage(metadata: Message) -> Union[str, None]:
 
 
 def extract_license_from_classifiers(metadata: Message) -> list[str]:
-    classifiers: list[str] = metadata.get_all("Classifier", [])
-    license_classifiers: list[str] = sorted(
+    """Extract license names from the package's classifier metadata.
+
+    Reads every `Classifier` field and returns the final component of each
+    _license_ classifier, sorted alphabetically. Non-license classifiers and
+    the broad `License :: OSI Approved` classifier are ignored by this
+    classifier helper (as they do not provide any license relevant insight).
+    Values are deduplicated.
+
+    This extracts classifier values; it does not validate `Metadata-Version`
+    or issue the PEP 639 warning (yet?). Classifiers are specified as
+    _deprecated_ for `Metadata-Version >= 2.4` (and were undefined before
+    `Metadata-Version >= 1.1`.)
+
+    Args:
+        metadata: Package metadata supporting `get_all("Classifier", [])`.
+
+    Returns:
+        The sorted license names found in the classifier fields, or an empty
+        list when there are no matching classifiers.
+
+    Examples:
+        >>> from email.message import Message
+        >>> metadata = Message()
+        >>> metadata["Classifier"] = "License :: OSI Approved :: MIT License"
+        >>> metadata["Classifier"] = "Development Status :: 5 - Production/Stable"
+        >>> metadata["Classifier"] = "License :: OSI Approved :: Apache Software License"
+        >>> sorted(extract_license_from_classifiers(metadata))
+        ['Apache Software License', 'MIT License']
+
+        No license classifiers produce an empty iterable:
+
+        >>> not extract_license_from_classifiers(Message())
+        True
+    """
+    classifiers: SetLike[str] = metadata.get_all("Classifier", [])
+    license_classifiers: SetLike[str] = sorted(
         find_license_from_classifier(classifiers)
     )
-    # TODO: raise warning if metadata indicates version is 2.4+ -- see PEP 639
-    return license_classifiers
+    # if license_classifiers: call helper to raise warning
+    # need helper for something like:
+    # _version = metadata.get("Metadata-Version")
+    # if _version and _version >= 2.4:
+    #     warnings.warn("PEP-639 VIOLATION", severity=??)
+    # to raise warning if metadata indicates version is 2.4+ -- see PEP 639
+    return cast(
+        # this may break SCA
+        list,  # if "6.0." in __version__ else SetLike[str]
+        license_classifiers,
+    )  # WILL change for v6.1+
 
 
-def extract_license_files(metadata: Message) -> list[str]:
+def extract_license_files(metadata: Message) -> SetLike[str]:
+    """Extract the declared license-file paths from package metadata.
+
+    Reads every PEP-639 `License-File` field and returns its value unchanged,
+    in no stable order. This function does not normalize paths or remove
+    duplicate entries, nor does it guarantee a deterministic order of entries.
+
+    Args:
+        metadata: Package metadata supporting `get_all("License-File", [])`.
+
+    Returns:
+        The sorted license-file values, or an empty list when none are declared.
+
+    Examples:
+        >>> from email.message import Message
+        >>> metadata = Message()
+        >>> metadata["License-File"] = "licenses/z.txt"
+        >>> metadata["License-File"] = "LICENSE"
+        >>> metadata["License-File"] = "LICENSE"  # yup this is not a dup
+        >>> sorted(extract_license_files(metadata))
+        ['LICENSE', 'LICENSE', 'licenses/z.txt']
+
+        >>> not extract_license_files(Message())
+        True
+    """
     _meta_files: list[str] = metadata.get_all("License-File", [])
-    license_files: list[str] = sorted(_meta_files)
-    return license_files
+    # WILL CHANGE -- see GHI-334
+    license_files: list[str] = sorted(iter(_meta_files))
+    return cast(SetLike, license_files)
 
 
 def _email_names(value: str) -> list[str]:
+    """Extract display names or addresses from an author-email field.
+
+    Parses the field with :func:`email.utils.getaddresses`. Parsed results are
+    used only when the parser returns one entry per comma outside quoted
+    strings, every entry has an address containing `@`, and every parsed
+    name occurs unchanged in the original field. For an entry without a
+    display name, its address is returned instead.
+
+    If parsing fails or those checks do not pass, returns the legacy result:
+    the portion of the value before the first `" <"`. This conservative
+    fallback avoids treating ambiguous or malformed input as a reliable list
+    of names, but is not considered a substitution for actual value sanitation.
+
+    Args:
+        value: An author-email or maintainer-email field value.
+
+    Returns:
+        The parsed display names or addresses when the parsed entries pass
+        validation; otherwise a single-item list containing the legacy value.
+
+    Examples:
+        A quoted comma in a display name is not treated as an entry separator:
+
+        >>> sorted(_email_names('"Doe, Jane" <jane@example.com>, John <john@example.com>'))
+        ['Doe, Jane', 'John']
+
+        Addresses without display names are returned as the names:
+
+        >>> sorted(_email_names('jane@example.com, john@example.com'))
+        ['jane@example.com', 'john@example.com']
+
+        An entry without a valid address uses the legacy result:
+
+        >>> _email_names("Jane Doe <not-an-address>")
+        ['Jane Doe']
+    """
     # use the parsed names only when there is one entry per comma outside
     # quoted strings (as the strict parser of newer Pythons requires),
     # every entry has a real address and every name appears unchanged
@@ -320,6 +433,34 @@ def _email_names(value: str) -> list[str]:
 
 
 def extract_authors(metadata: Message) -> list[str]:
+    """Extract and combine author names from package metadata.
+
+    Collects values from all PEP-241 `Author` fields, trimming surrounding
+    whitespace, and combines them with names or addresses parsed from all
+    `Author-Email` fields. Duplicate results are removed and the final values
+    are sorted. Email-field parsing uses :func:`_email_names`, including its
+    conservative legacy fallback for ambiguous or malformed values.
+
+    Args:
+        metadata: Package metadata supporting `get_all` for `Author` and
+            `Author-Email` fields.
+
+    Returns:
+        The sorted, unique author names and any email addresses used in place
+        of missing display names, or an empty list when neither field is
+        present.
+
+    Examples:
+        >>> from email.message import Message
+        >>> metadata = Message()
+        >>> metadata["Author"] = " Alice Example "
+        >>> metadata["Author-Email"] = '"Doe, Jane" <jane@example.com>, Alice Example <alice@example.com>'
+        >>> sorted(extract_authors(metadata))
+        ['Alice Example', 'Doe, Jane']
+
+        >>> not extract_authors(Message())
+        True
+    """
     _combined_authors = set()
     # start with Core Metadata 1.0 authors
     # see https://packaging.python.org/en/latest/specifications/core-metadata/#author
@@ -340,6 +481,34 @@ def extract_authors(metadata: Message) -> list[str]:
 
 
 def extract_maintainers(metadata: Message) -> list[str]:
+    """Extract and combine maintainer names from package metadata.
+
+    Collects values from all PEP-345 `Maintainer` fields, trimming surrounding
+    whitespace, and combines them with names or addresses parsed from all
+    `Maintainer-Email` fields. Duplicate results are removed and the final
+    values are sorted. Email-field parsing uses :func:`_email_names`, including
+    its conservative legacy fallback for ambiguous or malformed values.
+
+    Args:
+        metadata: Package metadata supporting `get_all` for `Maintainer`
+            and `Maintainer-Email` fields.
+
+    Returns:
+        The sorted, unique maintainer names and any email addresses used in
+        place of missing display names, or an empty list when neither field
+        is present.
+
+    Examples:
+        >>> from email.message import Message
+        >>> metadata = Message()
+        >>> metadata["Maintainer"] = "Project Maintainers"
+        >>> metadata["Maintainer-Email"] = "Alex Example <alex@example.com>"
+        >>> sorted(extract_maintainers(metadata))
+        ['Alex Example', 'Project Maintainers']
+
+        >>> not extract_maintainers(Message())
+        True
+    """
     _combined_maintainers = set()
     # start with Core Metadata 1.2 Maintainers
     # see https://packaging.python.org/en/latest/specifications/core-metadata/#maintainer
@@ -357,13 +526,6 @@ def extract_maintainers(metadata: Message) -> list[str]:
         _combined_maintainers.update(_email_names(_auth_entry))
     # TODO: should normalize as per RFC-822
     return sorted(_combined_maintainers)
-
-
-# placeholder for something like
-# Value: TypeAlias = Union[str, list[str], dict[str, Union[str, list[str], None]], None]
-# E.g., Value: TypeAlias = Union[strs, dict[str, Union[strs, None]], None]
-# E.g., Value: TypeAlias = Optional[Union[strs, dict[str, Optional[strs]]]]
-# See https://github.com/poetry-in-the-code/pip-licenses/issues/360
 
 
 def case_and_type_insensitive_set_diff_helper(
@@ -405,7 +567,10 @@ METADATA_KEYS: dict[
         Callable[
             [Message],
             Union[
-                str, list[str], dict[str, Union[str, list[str], None]], None
+                str,
+                SetLike[str],
+                dict[str, Union[str, SetLike[str], None]],
+                None,
             ],
         ]
     ],
@@ -424,25 +589,241 @@ METADATA_KEYS: dict[
 }
 
 
+def _is_readable_file(
+    abs_path: Path,
+) -> bool:
+    """Verify readability via filesystem access check.
+
+    This is a separate concern from trust containment, and
+    poses an inherent risk if the given path has not been checked
+    for containment first. This is not intended to be Time-of-check/time-of-use
+    race free.
+
+    See [GHI-526](https://github.com/poetry-in-the-code/pip-licenses/issues/526)
+
+    Not part of the public API. See also: `_get_pkg_included_file`
+
+    [GHI-401] The file is decoded as utf-8 atm. See-also GHI #401
+    """
+    encoding = "utf-8"
+    _can_read: bool = False
+    try:
+        _raise_on_unreadable_file(any_path=abs_path)
+        with (
+            open(  # skipcq: PTC-W6004  -- suppress deepsource here until v6.1
+                abs_path,
+                mode="r",  # noqa: UP015 -- limits blast-radius to reading
+                buffering=-1,  # don't bother with buffer here (not going to read yet anyway)
+                encoding=encoding
+                or "utf-8",  # default fallback is utf-8 for check
+                errors="ignore"
+                if "6.0" in __version__
+                else "strict",  # v6.1 will raise on encoding errors
+                closefd=True,
+            ) as file_handle
+        ):
+            if file_handle is not None:
+                # The intent is to also trigger any filesystem side-effects like last access time.
+                _can_read = True  # file handle will be closed by the with context management
+    except (PermissionError, ValueError) as _:
+        del _  # skipcq: PTC-W0043 - cleanup any error leaks early
+        _can_read = False  # reset to suppress
+    return _can_read
+
+
+def _raise_on_unreadable_file(any_path: Path) -> None:
+    """Verify readability via filesystem access check or raise PermissionError.
+
+    This is only a partial check; it is possible for some filesystems to
+    allow reading without allowing opening/accessing of a file.
+    If the filesystem reports the file is ok for read access then nothing
+    is raised, and this function simply returns.
+
+    See [GHI-526](https://github.com/poetry-in-the-code/pip-licenses/issues/526)
+
+    Not part of the public API. This is not Time-of-check/time-of-use race safe.
+    See also: `_get_pkg_included_file`
+    """
+    if not any_path or not os.access(any_path, os.F_OK ^ os.R_OK):
+        raise PermissionError(
+            errno.EACCES,
+            os.strerror(errno.EACCES),
+            None,  # but don't leak unverified input
+        )
+
+
+def _read_readable_file_text(
+    abs_path: Path,
+    *,
+    max_bytes: int = 100
+    * 1024
+    * 1024,  # eventually we need to add a user configuration override for this.
+) -> str:
+    """Read a UTF-8 text file, refusing files larger than max_bytes.
+
+    Not atomic. Can still block on reading really nasty stuff;
+    only intended for small to medium regular text files (e.g., like license
+    text files and attribution lists, etc.).
+
+    Not part of the public API. See also: `_get_pkg_included_file`
+
+    Dev note (before for v6.0.4 release): This function needs to be
+    moved into its own private module to contain the concern of
+    `import os` stuff. This is tangent to core (as it is needed by core),
+    but is not itself a core feature to offer nor expose.
+
+    [GHI-401] The file is decoded as utf-8 atm. See-also GHI #401
+    """
+    if max_bytes < 0:
+        # eventually should test this
+        raise ValueError("[CWE-1287] argument max_bytes must be non-negative.")
+    buffer_size = min(8192, max(1, max_bytes + 1))
+    encoding = "utf-8"
+    if not _is_readable_file(abs_path):  # see GHI-401
+        raise PermissionError(
+            errno.EACCES,
+            os.strerror(errno.EACCES),
+            None,
+        )
+    try:
+        with open(abs_path, mode="rb", buffering=buffer_size) as file_handle:
+            file_info = os.fstat(file_handle.fileno())
+            if not stat.S_ISREG(file_info.st_mode):  # pragma: no cover
+                raise ValueError("Expected a regular file!")
+            _raw_buffer = file_handle.read(max_bytes + 1)
+    except PermissionError as _cause:  # pragma: no cover
+        # eventually should test this
+        _cause.filename = "<redacted>"
+        _cause.filename2 = None
+        raise PermissionError(
+            errno.EACCES,
+            os.strerror(errno.EACCES),
+            None,
+        ) from _cause
+    except (OSError, MemoryError) as _abort_flag:  # pragma: no cover
+        del _abort_flag  # skipcq: PTC-W0043 - cleanup any error leaks early
+        raise ValueError("[CWE-212] Underlying host system refused.") from None
+    if len(_raw_buffer) > max_bytes:
+        raise ValueError(
+            "[CWE-789] File exceeds the maximum allowed size"
+        ) from None
+    text = (
+        _raw_buffer.decode(encoding, errors="backslashreplace")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
+    return text
+
+
+def _read_contained_file_text(
+    pkg: Distribution,
+    rel_path: PackagePath,
+    *,
+    trusted_install_root: Union[Path, None] = None,
+    ignore_permission_error: bool = False,
+) -> tuple[Union[Path, None], Union[str, None]]:
+    """Resolve, validate, and read UTF-8 text from a contained package file.
+
+    Enforces package containment via `_contained_pkg_file` and attempts to
+    read the file if able and returns `(None, None)` when unable. While
+    handling any underlying filesystem errors, the optional keyword option
+    `ignore_permission_error` is used to determine if an error should be
+    suppressed here (when `ignore_permission_error=True`) or otherwise to
+    propagate a filesystem `PermissionError` to the caller instead. By
+    default, filesystem errors are not suppressed.
+
+    When `ignore_permission_error` is `True`, unreadable files are skipped
+    and a search may continue. When `False` (the default), `PermissionError`
+    is propagated to indicate the file system prevented the read of a
+    contained file. Both allow for the caller to determine how to handle the
+    filesystem permissions
+
+    See [GHI-526](https://github.com/poetry-in-the-code/pip-licenses/issues/526)
+
+    Not part of the public API. Contents read from files and returned raw from
+    this internal function should not be automatically considered trusted without
+    further checks. See also: `_get_pkg_included_file`
+
+    Raises:
+        PermissionError: If the underlying filesystem raises for an unreadable input path.
+
+    """
+    if not rel_path or not pkg:  # pragma: no cover
+        # def-in-depth short-circuit
+        return (None, None)  # and early fail-closed
+    try:
+        abs_path = _contained_pkg_file(
+            pkg,
+            rel_path,
+            trusted_install_root=trusted_install_root or None,
+        )
+        if not abs_path or not abs_path.is_file():  # pragma: no cover
+            # def-in-depth short-circuit
+            return (None, None)  # and fail-closed
+        return (abs_path, _read_readable_file_text(abs_path))
+    except PermissionError as _cause:
+        if ignore_permission_error is True:
+            del _cause  # skipcq: PTC-W0043 - cleanup any error and suppress
+            return (None, None)  # and fail-closed
+        # otherwise chain and propagate error to caller
+        raise PermissionError(
+            _cause.errno, _cause.strerror, str(rel_path)
+        ) from _cause  # or raise to fail-closed
+    except ValueError as _baton:  # pragma: no cover
+        if ignore_permission_error is True:
+            del _baton  # skipcq: PTC-W0043 - cleanup any error and suppress
+            return (None, None)  # and fail-closed
+        # otherwise chain and propagate error to caller
+        raise PermissionError(
+            errno.EPERM, os.strerror(errno.EPERM), str(rel_path)
+        ) from _baton  # or raise to fail-closed
+    except Exception as _:  # noqa: BLE001  # pragma: no cover
+        # suppress most other exceptions and just fail closed
+        del _  # skipcq: PTC-W0043 - cleanup any error and suppress
+        return (None, None)  # and fail-closed
+
+
 def _get_pkg_included_file(
-    pkg: Distribution, file_names_rgx: str
+    pkg: Distribution,
+    file_names_rgx: str,
 ) -> tuple[Union[str, None], str]:
     """
     Attempt to find the package's included file on disk and return the
     tuple (included_file_path, included_file_contents).
 
+    By default, unreadable discovered files (`PermissionError`) are skipped
+    so searching continues for the next readable match. Callers reading
+    explicitly declared files should pass `ignore_permission_error=False`.
+
     Dev note: This helper is intended to only take values from
-    `piplicenses.cli._search_config.getRegexForExtraFiles` going forward.
+    `piplicenses.cli._search_config.getRegexForExtraFiles` and properly
+    declared license files going forward.
+    The idea is that the only way to reasonably guess if a file is actually
+    part of a particular package, or not is to set the source of trust to
+    the package metadata (and assume that the system admin (and/or users)
+    has enforced any appropriate environment policies). Beyond the
+    METADATA file, there is no reasonable way for us to attest _why_ a
+    particular file is present, just that it _is_ present.(e.g., even a
+    declared File only tells us vague relevance to project or its license).
+
+    Hint: Project metadata before 2.4 can assume no declared license files.
+    See [Core Metadata Spec](https://packaging.python.org/en/latest/specifications/core-metadata/#license-file-multiple-use)
 
     [GHI-401] The file is decoded as utf-8 atm. See-also GHI #401
     """
-    return _read_pkg_included_file(
-        pkg, _filter_pkg_included_paths(pkg, file_names_rgx)
-    )
+    try:
+        _file, _text = _read_pkg_included_file(
+            pkg,
+            _filter_pkg_included_paths(pkg, file_names_rgx),
+        )
+        return (_file or None, _text or "")
+    except (PermissionError, ValueError) as _:  # pragma: no cover
+        return (None, "")
 
 
 def _read_pkg_included_file(
-    pkg: Distribution, matched_rel_paths: Iterable[PackagePath]
+    pkg: Distribution,
+    matched_rel_paths: Iterable[PackagePath],
 ) -> tuple[Union[str, None], str]:
     """Read the first available file among the matching package paths."""
     included_file = None
@@ -452,14 +833,27 @@ def _read_pkg_included_file(
         abs_path = _contained_pkg_file(
             pkg,
             rel_path,
-        )  # restricted as of v6.0.2
+            ignore_permission_error=True,  # GHI-526 -- skip on failure
+        )
         if not abs_path or not abs_path.is_file():
             continue  # pragma: no cover
+        try:
+            _raw_path, file_text = _read_contained_file_text(
+                pkg,
+                rel_path,
+                ignore_permission_error=("6.0." not in __version__),
+            )
+        except PermissionError:
+            continue  # GHI-526 -- skip on failure
+        if (
+            _raw_path is None or (_raw_path != abs_path) or not included_text
+        ):  # pragma: no cover
+            # did the same path resolve? Or did it lose the read-race?
+            continue  # skip unresolved or bad resolves
+            # GHI-526 -- and neuter unreadable issues in contents
+        # otherwise select for return
         included_file = str(abs_path)
-        with open(
-            abs_path, encoding="utf-8", errors="backslashreplace"
-        ) as included_file_handle:
-            included_text = included_file_handle.read()
+        included_text = file_text or LICENSE_UNKNOWN
         break
     return (included_file, included_text)
 
@@ -533,6 +927,12 @@ def _do_filter_iteration(
 def _get_pkg_info(
     *args: Any, **kwargs: Any
 ) -> dict[str, Union[str, list[str], dict[str, Union[str, list[str], None]]]]:
+    """Internal helper where we handle some last remaining pre-v6.1 behavior.
+
+    Not part of the public API. anything returned from this function is
+    also subject to whimsical changes until #81 settles on what will be
+    actually maintained internally.
+    """
     pkg = None
     if len(args) > 0 and isinstance(args[0], Distribution):
         pkg = cast(Distribution, args[0])
@@ -602,11 +1002,13 @@ def _get_pkg_info(
             if value:
                 break
         pkg_info[field_name] = value  # type: ignore[assignment]
-
-    fallback_files: list[tuple[PackagePath, Path]] = []
+    # all of the following file handling should be handled in the loop too, but
+    # has yet to be refactored to reduce the complexity found here:
+    discovered_files: list[tuple[PackagePath, Path]] = []
     if (
         _with_license_files
-        and not pkg_info["license_files"]
+        and ("license_files" not in pkg_info or not pkg_info["license_files"])
+        # and _with_other_files  # workaround until GHI-407 is resolved
         and ("6.0." in __version__ or _with_legacy_files)
     ):
         # GHI-469 -- no `License-File` is declared in the metadata, so fall
@@ -620,25 +1022,48 @@ def _get_pkg_info(
             key=lambda rel_path: rel_path.as_posix(),
         ):
             if (
-                len(rel_path.parts) < 2
-                or not rel_path.parts[0].endswith(".dist-info")
-                or ".." in rel_path.parts
+                len(rel_path.parts) < 1
+                or not (
+                    rel_path.parts[0].endswith(".dist-info")
+                    or rel_path.parts[0].endswith(".egg-info")
+                    # but don't relax guard with
+                    # or normal_pkg_name in rel_path.parts
+                )
+                or (len(rel_path.parts) < 2 and ".." in rel_path.parts)
             ):
                 continue
-            # Same containment check as the other readers (GHSA-v5g4-rj82-j6hf)
-            abs_path = _contained_pkg_file(pkg, rel_path)
-            if abs_path is not None:
-                fallback_files.append((rel_path, abs_path))
+            # different containment check as the other readers (GHSA-v5g4-rj82-j6hf)
+            abs_path = _contained_pkg_file(
+                pkg,
+                rel_path,
+                ignore_permission_error=True,
+            )  # suppresses errors to force old None
+            if abs_path is not None:  # and guards on None
+                discovered_files.append((rel_path, abs_path))
         pkg_info["license_files"] = [
-            "/".join(rel_path.parts[1:]) for rel_path, _ in fallback_files
+            "/".join(rel_path.parts[1:]) for rel_path, _ in discovered_files
         ]
 
-    if fallback_files:
+    if discovered_files:
         # Read each text from the resolved file that passed the check.
-        pkg_info["license_texts"] = [
-            abs_path.read_text(encoding="utf-8", errors="backslashreplace")
-            for _, abs_path in fallback_files
-        ]
+        pkg_info["license_texts"] = (
+            [
+                text if text is not None else LICENSE_UNKNOWN
+                for _, text in [
+                    _read_contained_file_text(
+                        pkg=pkg,
+                        rel_path=PackagePath(rel_path),  # ignore hash
+                        ignore_permission_error=True,  # no pre-v6 equivalent
+                    )
+                    for _, rel_path in discovered_files
+                ]
+            ]
+            if "6.0.3" in __version__
+            else [
+                abs_path.read_text(encoding="utf-8", errors="backslashreplace")
+                for _, abs_path in discovered_files
+            ]
+        )
     elif _with_license_files:  # conditional for < v6+
         pkg_texts: Union[list[Union[str, None]], None] = (
             _get_declared_license_texts(
@@ -659,7 +1084,7 @@ def _get_pkg_info(
             pkg_texts and None not in pkg_texts
         ):  # https://github.com/poetry-in-the-code/pip-licenses/pull/346#discussion_r3609573407
             pkg_info["license_texts"] = cast(list[str], pkg_texts)
-
+    # handle other files discovery and indexing here
     if _with_other_files:  # conditional for < v6+
         pkg_info["other_files"] = list(
             _filter_pkg_included_files(pkg, LICENSE_BY_OTHER_FILE_PATTERN),
@@ -681,7 +1106,7 @@ def _get_pkg_info(
         )
         if pkg_other_texts is not None:
             pkg_info["other_texts"] = cast(list[str], pkg_other_texts)
-
+    # handle filtering options here
     if _filter_strings:
         _filter_code_page: str = str(
             kwargs.get(
@@ -701,17 +1126,17 @@ def _get_pkg_info(
 
 def _get_python_sys_path(executable: str) -> list[str]:
     import json
-    import os
+    import os  # skipcq: PYL-W0404 -- used here but due to workarounds importing os already in module scope linter complains
     from subprocess import DEVNULL as _subprocess_DEVNULL  # nosec
     from subprocess import run as _subprocess_run  # nosec
 
     # env helper workaround (defense-in-depth):
-    def _starts_with_prohibited(input: str) -> bool:
+    def _not_starts_with_prohibited(inputKey: str) -> bool:
         """Not part of the public API."""
-        if not input:  # pragma: no cover
+        if not inputKey:  # pragma: no cover
             return False
         # otherwise
-        _key: str = input.upper()
+        _key: str = inputKey.upper()
         return (
             bool(
                 not _key.startswith("GITHUB_")
@@ -748,7 +1173,7 @@ def _get_python_sys_path(executable: str) -> list[str]:
         key: value
         for key, value in os.environ.items()
         if not key.upper().startswith("PYTHON")
-        and _starts_with_prohibited(input=key)
+        and _not_starts_with_prohibited(inputKey=key)
         and key.upper() not in {"VIRTUAL_ENV", "VIRTUALENV_PROMPT"}
     }
     common_args: dict = {
@@ -771,6 +1196,7 @@ def _get_python_sys_path(executable: str) -> list[str]:
         "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"
     )
     # rationale: ruff just forgets to follow the common_args
+    # skipcq: PYL-W1510
     version_output = _subprocess_run(  # nosec  # noqa: PLW1510
         [executable, "-E", "-c", version_probe],
         **common_args,
@@ -790,7 +1216,7 @@ def _get_python_sys_path(executable: str) -> list[str]:
         interpreter_args.append("-P")
     script = "import json, sys; print(json.dumps(sys.path))"
     # rationale: ruff just forgets to follow the common_args
-    output = _subprocess_run(  # nosec  # noqa: PLW1510
+    output = _subprocess_run(  # nosec  # noqa: PLW1510  # skipcq: PYL-W1510
         [*interpreter_args, "-c", script],
         **common_args,
     )
@@ -807,6 +1233,13 @@ def _filter_pkg_included_paths(
 ) -> set[PackagePath]:
     """
     Attempt to find the set of package's matching files included on-disk.
+
+    Dev note: starting in v6.1+ all files must be filtered and contained
+    or the file contents may NOT be allowed to be included in API output
+    nor used in reporting outputs. But all v2.6 spec complaint core metadata
+    must be supported (e.g., when files are declared and hashed and contained).
+
+    This function is not currently compliant; so not part of the public API.
     """
 
     def _guard_cwe_248_runtime_type_injection(
@@ -852,6 +1285,57 @@ def _filter_pkg_included_paths(
         file for file in pkg_files if pattern.match(file.name)
     }
     return matched_rel_paths
+
+
+def _pkg_get_internal_path_attr(pkg: Distribution) -> Union[Path, None]:
+    """Return the internal '_path' attribute of a given Distribution.
+
+    Or fail closed if unavailable.
+
+    Not part of the public API.
+
+    E.g.,
+
+        >>> from importlib.metadata import PathDistribution
+        >>> from pathlib import Path
+        >>> dist = PathDistribution(Path("demo-1.0.dist-info"))
+        >>> _pkg_get_internal_path_attr(dist) == Path("demo-1.0.dist-info")
+        True
+
+        A non-distribution, or a distribution without `_path`, fails closed:
+
+        >>> _pkg_get_internal_path_attr(object()) is None
+        True
+        >>> del dist._path
+        >>> _pkg_get_internal_path_attr(dist) is None
+        True
+
+        Values convertible to paths are normalized to :class:`Path`:
+
+        >>> dist._path = "demo-1.0.dist-info"
+        >>> _pkg_get_internal_path_attr(dist) == Path("demo-1.0.dist-info")
+        True
+        >>>
+
+    """
+    metadata_path: Union[Path, None] = None
+    if pkg and (
+        issubclass(type(pkg), (Distribution))
+        or isinstance(pkg, (Distribution))
+    ):
+        try:
+            # Private importlib.metadata attribute; fail closed if unavailable.
+            metadata_path = getattr(pkg, "_path", None)
+            if metadata_path is None:
+                return None
+            metadata_path = Path(str(metadata_path))
+        except BaseException as _baton:  # pragma: no cover
+            metadata_path = None
+            if isinstance(_baton, SystemExit):
+                raise _baton from None
+            # else:
+            del _baton  # skipcq: PTC-W0043 - cleanup any error leaks early
+    return metadata_path
 
 
 def _pkg_trusted_root(
@@ -994,10 +1478,9 @@ def _pkg_trusted_root(
         if trusted_install_root is not None:
             return Path(trusted_install_root).resolve(strict=True)
         # Private importlib.metadata attribute; fail closed if unavailable.
-        metadata_path = getattr(pkg, "_path", None)
-        if metadata_path is None:
+        metadata_path = _pkg_get_internal_path_attr(pkg) or None
+        if metadata_path is None:  # pragma: no cover
             return None
-        metadata_path = Path(str(metadata_path))
         if not metadata_path.name.endswith((".dist-info", ".egg-info")):
             _norm_pkg_package_dir_name = normalize_pkg_name(
                 pkg.metadata["name"]
@@ -1111,7 +1594,7 @@ def is_within(
         ...
         FileNotFoundError: ...
 
-        ``strict`` must be a bool.
+        `strict` must be a bool.
 
         >>> with tempfile.TemporaryDirectory() as temp:
         ...     base = Path(temp)
@@ -1140,6 +1623,7 @@ def _contained_pkg_file(
     rel_path: PackagePath,
     *,
     trusted_install_root: Union[Path, None] = None,
+    ignore_permission_error: bool = False,
 ) -> Union[Path, None]:
     """Return a file's resolved path only if it stays inside the trusted root.
 
@@ -1147,7 +1631,8 @@ def _contained_pkg_file(
     strictly, so it must exist and symlinks are followed before containment is
     checked. A candidate whose resolved path is outside the root, is the root
     itself, or is not a regular file returns `None`. Lookup and path
-    resolution errors also fail closed.
+    resolution errors also fail closed, except that `PermissionError` can be
+    propagated when `ignore_permission_error` is `False`.
 
     `rel_path` is assumed to come from the distribution's file inventory;
     this function checks containment, not whether the inventory is authentic.
@@ -1227,7 +1712,7 @@ def _contained_pkg_file(
         (None, None, None)
         >>>
 
-        If no root can be established, lookup is skipped and ``None`` is
+        If no root can be established, lookup is skipped and `None` is
         returned:
 
         >>> _contained_pkg_file(SimpleNamespace(), "LICENSE")
@@ -1244,7 +1729,19 @@ def _contained_pkg_file(
         if candidate == root or not candidate.is_file():
             return None
         return candidate
-    except (OSError, RuntimeError, ValueError):
+    except PermissionError as _cause:
+        if ignore_permission_error is True:
+            del _cause  # skipcq: PTC-W0043 - cleanup any error and suppress
+            return None  # and fail-closed
+        # otherwise chain and propagate error to caller
+        raise PermissionError(
+            _cause.errno, _cause.strerror, str(rel_path)
+        ) from _cause  # or raise to fail-closed
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+    ):  # fail closed.
         return None
 
 
@@ -1261,7 +1758,11 @@ def _filter_pkg_included_files(
     matched_rel_paths = _filter_pkg_included_paths(pkg, file_names_rgx)
     included_files_set: set[str] = set()
     for rel_path in matched_rel_paths:
-        abs_path = _contained_pkg_file(pkg, rel_path)
+        abs_path = _contained_pkg_file(
+            pkg,
+            rel_path,
+            ignore_permission_error=True,  # suppress
+        )
         if not abs_path or not abs_path.is_file():
             continue  # pragma: no cover
         included_file = str(rel_path)
@@ -1274,7 +1775,7 @@ def _get_declared_license_texts(
     pkg: Distribution, filelist: Union[list[Union[str, None]], None]
 ) -> Union[list[Union[str, None]], None]:
     """Keep the package info list interface. Output handles sorting."""
-    if not filelist:
+    if not filelist:  # pragma: no cover
         return None
     return [text for _, text in _find_declared_license_files(pkg, filelist)]
 
@@ -1297,8 +1798,11 @@ def _find_declared_license_files(
     for name in filelist:
         if not name:
             continue
-        if not has_licenses_dir and name not in paths:
-            # Retain the legacy lookup outside the metadata directory.
+        if "6.0." in __version__ and (
+            not has_licenses_dir and name not in paths
+        ):
+            # DEPRECATED as of v6.0.0 -- Retain the legacy lookup outside
+            # the metadata directory until --with-legacy-files works.
             filename, text = _get_pkg_included_file(pkg, name)
         else:
             candidates = (
@@ -1306,7 +1810,10 @@ def _find_declared_license_files(
                 for key in (f"licenses/{name}", name)
                 if key in paths
             )
-            filename, text = _read_pkg_included_file(pkg, candidates)
+            try:
+                filename, text = _read_pkg_included_file(pkg, candidates)
+            except PermissionError:  # pragma: no cover
+                continue
         if filename:
             matches.add((filename, text))
     return matches
@@ -1367,7 +1874,7 @@ def _get_pkg_license_texts_from_disk(
         ['LICENSE', 'missing', 'NOTICE']
         >>>
 
-        A falsey file list returns ``None`` without needing to read files:
+        A falsey file list returns `None` without needing to read files:
 
         >>> with patch.dict(
         ...     _get_pkg_license_texts_from_disk.__globals__,
@@ -1406,7 +1913,7 @@ def _get_pkg_license_texts_from_disk(
         ['LICENSE', 'LICENSE']
 
         A truthy file handle causes its text to be appended even when that
-        text is ``None``:
+        text is `None`:
 
         >>> with patch.dict(
         ...     _get_pkg_license_texts_from_disk.__globals__,
@@ -1438,14 +1945,65 @@ def _get_pkg_license_texts_from_disk(
     return None
 
 
-def find_license_from_classifier(classifiers: list[str]) -> list[str]:
-    licenses = []
-    for classifier in filter(lambda c: c.startswith("License"), classifiers):
-        license = classifier.split(" :: ")[-1]
+def find_license_from_classifier(classifiers: SetLike[str]) -> SetLike[str]:
+    """Extract unique license names from a set of package's classifiers.
 
-        # Through the declaration of 'Classifier: License :: OSI Approved'
-        if license != "OSI Approved":
-            licenses.append(license)
+    A classifier is considered a license classifier when it starts with
+    ``"License"`` (case-sensitive). For each such classifier, this function
+    returns the text after its final ``" :: "`` separator. The generic
+    ``"OSI Approved"`` label is excluded; more specific labels, such as
+    ``"MIT License"``, are retained.
+
+    Args:
+        classifiers: Set-like collection of classifier strings to inspect.
+
+    Returns:
+        SetLike[str]: The unique extracted license names. Returns an empty
+        collection if no license names are found.
+
+    Examples:
+        Extract a specific license label and ignore unrelated classifiers::
+
+            >>> classifiers = {
+            ...     "License :: OSI Approved :: MIT License",
+            ...     "Programming Language :: Python :: 3",
+            ... }
+            >>> sorted(find_license_from_classifier(classifiers))
+            ['MIT License']
+
+        Exclude the generic OSI approval classifier, but keep other license
+        labels::
+
+            >>> classifiers = {
+            ...     "License :: OSI Approved",
+            ...     "License :: Proprietary",
+            ... }
+            >>> sorted(find_license_from_classifier(classifiers))
+            ['Proprietary']
+
+        Duplicate extracted names appear only once::
+
+            >>> classifiers = {
+            ...     "License :: OSI Approved :: MIT License",
+            ...     "License :: MIT License",
+            ... }
+            >>> sorted(find_license_from_classifier(classifiers))
+            ['MIT License']
+
+        Return no names when there are no matching classifiers::
+
+            >>> find_license_from_classifier(
+            ...     {"Programming Language :: Python :: 3"}
+            ... )
+            set()
+    """
+    licenses = set()
+    for classifier in classifiers:
+        if classifier.startswith("License"):
+            _license = classifier.split(" :: ")[-1]
+            # Through the declaration of 'Classifier: License :: OSI Approved'
+            if _license != "OSI Approved":
+                licenses.add(_license)
 
     return licenses
 
@@ -1512,7 +2070,7 @@ def select_license_by_source(
         ... ) == {LICENSE_UNKNOWN}
         True
 
-        Classifier selection, including the ``ALL`` nonempty-input condition:
+        Classifier selection, including the `ALL` nonempty-input condition:
 
         >>> select_license_by_source(
         ...     FromArg.CLASSIFIER, ["MIT License", "Apache-2.0"], "", ""
@@ -1535,7 +2093,7 @@ def select_license_by_source(
         ... ) == {LICENSE_UNKNOWN}
         True
 
-        Metadata selection, including the ``ALL`` nonempty-input condition:
+        Metadata selection, including the `ALL` nonempty-input condition:
 
         >>> select_license_by_source(
         ...     FromArg.META, [], "MIT", ""
@@ -1577,7 +2135,7 @@ def select_license_by_source(
         ... ) == {LICENSE_UNKNOWN}
         True
 
-        Classifier values are not filtered for ``LICENSE_UNKNOWN``:
+        Classifier values are not filtered for `LICENSE_UNKNOWN`:
 
         >>> select_license_by_source(
         ...     FromArg.CLASSIFIER, [LICENSE_UNKNOWN], "", ""
@@ -1610,7 +2168,7 @@ def select_license_by_source(
             license_expression
             and license_expression != LICENSE_UNKNOWN
             and (
-                from_source == FromArg.EXPRESSION
+                from_source == FromArg.EXPRESSION  # skipcq: PYL-R1714
                 or from_source == FromArg.MIXED
                 or from_source == FromArg.META
                 or from_source == FromArg.ALL
@@ -1636,7 +2194,7 @@ def select_license_by_source(
         (
             (
                 (
-                    from_source == FromArg.CLASSIFIER
+                    from_source == FromArg.CLASSIFIER  # skipcq: PYL-R1714
                     or from_source == FromArg.MIXED
                 )
                 and not license_set  # GHI-414 -- see https://packaging.python.org/en/latest/specifications/core-metadata/#license
@@ -1647,7 +2205,7 @@ def select_license_by_source(
     ):
         license_set.update(license_classifier_set)
     if (
-        from_source == FromArg.META
+        from_source == FromArg.META  # skipcq: PYL-R1714
         or from_source == FromArg.MIXED
         or from_source == FromArg.ALL
     ) and license_meta_set:
@@ -1726,21 +2284,534 @@ def _filter_license_input(input_set: Union[set, None]) -> set[str]:
     return output_set
 
 
+# See [GHI-360](https://github.com/poetry-in-the-code/pip-licenses/issues/360)
+_PackageInfo = dict[
+    str, Union[str, list[str], dict[str, Union[str, list[str], None]]]
+]
+"""The package information mapping yielded by `get_packages`.
+
+This is experimental in 6.0.x. Subject to change between versions. see also [GHI-81](https://github.com/poetry-in-the-code/pip-licenses/issues/81) for status of public API.
+"""
+
+
+# --- get_packages helpers (GHI-417) ---
+#
+# `get_packages` is split in four kinds of helpers, in this order:
+#   1. identify and filter the package (`_identify_package`,
+#      `_should_skip_package`, ...)
+#   2. collect the license information (`_collect_package_licenses`)
+#   3. apply the license audit policies (`_apply_license_policies`)
+#   4. deliver the result (the `yield` in `get_packages`)
+
+
+# --- 1. Identify and filter the package ---
+def _extract_ignored_set(
+    conf: Union[Configuration, None] = None,
+    *,
+    ignore_packages: Union[Iterable[str], None] = None,
+) -> list[str]:  # See GHI-409 -- should this be SetLike?
+    """Get the normalized `--ignore-packages` values (name or name:version).
+
+    The values come from `ignore_packages` when given; otherwise from
+    `conf.ignore_packages`; otherwise there is nothing to ignore.
+
+    Args:
+        conf: The configuration to read `ignore_packages` from (optional).
+        ignore_packages: Direct override of the `conf.ignore_packages` value
+            (optional, keyword only). An empty value is still an override.
+
+    Returns:
+        The normalized values, in the iteration order of the source.
+    """
+    _ignore_packages: Iterable[str] = (
+        ignore_packages
+        if ignore_packages is not None
+        else conf.ignore_packages
+        if conf is not None
+        else set()
+    )
+    return [
+        normalize_pkg_name_and_version(badpkg) for badpkg in _ignore_packages
+    ]
+
+
+def _extract_selected_set(
+    conf: Union[Configuration, None] = None,
+    *,
+    packages: Union[Iterable[str], None] = None,
+) -> list[str]:  # See GHI-409 -- should this be SetLike?
+    """Get the normalized and deduplicated `--packages` values.
+
+    The values come from `packages` when given; otherwise from
+    `conf.packages`; otherwise nothing is selected (which means no filter).
+
+    Args:
+        conf: The configuration to read `packages` from (optional).
+        packages: Direct override of the `conf.packages` value (optional,
+            keyword only). An empty value is still an override.
+
+    Returns:
+        The normalized and deduplicated values, in order of first occurrence.
+    """
+    _packages: Iterable[str] = (
+        packages
+        if packages is not None
+        else conf.packages
+        if conf is not None
+        else set()
+    )
+    return list(deduplicate_and_normalize(_packages))
+
+
+def _is_ignored_package(
+    pkg_name: str,
+    pkg_name_and_version: str,
+    # See [GHI-493](https://github.com/poetry-in-the-code/pip-licenses/issues/493)
+    # TODO: GHI-493 -- add: pkg_name_alias: Union[str, None] = None,  # e.g., optional positional for another form
+    *,
+    conf: Union[
+        Configuration, None
+    ] = None,  # e.g., optionally can pass Configuration
+    ignore_pkgs_as_normalize: Union[list[str], None] = None,
+) -> bool:
+    """Tell if the package matches an `--ignore-packages` value.
+
+    A value can match the package name, or its `name:version`. The values to
+    match come from `ignore_pkgs_as_normalize` when given (already
+    normalized, as returned by `_extract_ignored_set`); otherwise they are
+    extracted from `conf`; otherwise nothing matches.
+
+    Args:
+        pkg_name: The normalized package name.
+        pkg_name_and_version: The normalized `name:version` of the package.
+        conf: The configuration to extract the ignored values from
+            (optional, keyword only).
+        ignore_pkgs_as_normalize: The already normalized ignored values
+            (optional, keyword only). Takes precedence over `conf`.
+
+    Returns:
+        True if the package is ignored. False otherwise, including when
+        `pkg_name` or `pkg_name_and_version` is empty or not a string.
+    """
+    if not (
+        pkg_name
+        and isinstance(pkg_name, str)
+        and pkg_name_and_version
+        and isinstance(pkg_name_and_version, str)
+    ):
+        return False
+    _ignored: list[str] = (
+        ignore_pkgs_as_normalize
+        if ignore_pkgs_as_normalize is not None
+        else _extract_ignored_set(conf=conf)
+    )
+    return (
+        pkg_name.lower() in _ignored
+        or pkg_name_and_version.lower() in _ignored
+    )
+
+
+def _can_skip_unselected_package(
+    pkg_name: str,
+    pkgs_as_normalize: list[str],
+) -> bool:
+    """Tell if the package can be skipped for not being selected.
+
+    That is when `--packages` was given and the package is not one of them.
+
+    Args:
+        pkg_name: The normalized package name.
+        pkgs_as_normalize: The normalized selected values, as returned by
+            `_extract_selected_set`. Empty means no selection was made.
+
+    Returns:
+        True if there is a selection and the package is not in it.
+    """
+    return bool(pkgs_as_normalize) and pkg_name not in pkgs_as_normalize
+
+
+def _can_skip_excluded_system_package(
+    pkg_name: str,
+    include_from_system: bool,
+) -> bool:
+    """Tell if the package can be skipped as an excluded system package.
+
+    Args:
+        pkg_name: The normalized package name.
+        include_from_system: True if system packages were asked for
+            (`--include-system`).
+
+    Returns:
+        True if system packages were not asked for and the package is one
+        of `SYSTEM_PACKAGES`.
+    """
+    return not include_from_system and pkg_name in SYSTEM_PACKAGES
+
+
+def _should_skip_package(
+    pkg_name: str,
+    pkg_name_and_version: str,
+    conf: Union[Configuration, None] = None,
+    *,
+    include_from_system: FalseDichotomy = None,
+    ignore_pkgs_as_normalize: Union[list[str], None] = None,
+    pkgs_as_normalize: Union[list[str], None] = None,
+) -> bool:
+    """Tell if the package is filtered out of the result.
+
+    A package is skipped if it is ignored (`--ignore-packages`), if it is not
+    one of the selected ones (`--packages`), or if it is a system package
+    and `--include-system` was not given.
+
+    Every filter value can be given directly, or taken from `conf`. Without
+    either, nothing is ignored, nothing is selected and system packages are
+    excluded (the same defaults as a bare `Configuration()`).
+
+    Args:
+        pkg_name: The normalized package name.
+        pkg_name_and_version: The normalized `name:version` of the package.
+        conf: The configuration to read the filters from (optional).
+        include_from_system: Direct override of `conf.include_from_system`
+            (optional, keyword only). Without it and without `conf`, it is
+            False.
+        ignore_pkgs_as_normalize: The normalized `--ignore-packages` values,
+            as returned by `_extract_ignored_set` (optional, keyword only).
+            Without it, they are extracted from `conf`.
+        pkgs_as_normalize: The normalized `--packages` values, as returned
+            by `_extract_selected_set` (optional, keyword only). Without it,
+            they are extracted from `conf`.
+
+    Returns:
+        True if the package should be skipped. False if it is kept.
+    """
+    # Not decorated with `validate_cwe_1287_args`: `get_packages` passes
+    # the normalized lists explicitly, and they are empty by default, which
+    # the decorator would reject as falsey.
+    if include_from_system is None:
+        include_from_system = (
+            conf.include_from_system
+            if conf is not None
+            else False  # same default as `Configuration()`
+        )
+    if ignore_pkgs_as_normalize is None:
+        ignore_pkgs_as_normalize = _extract_ignored_set(conf=conf)
+    if pkgs_as_normalize is None:
+        pkgs_as_normalize = _extract_selected_set(conf=conf)
+    return (
+        _is_ignored_package(
+            pkg_name,
+            pkg_name_and_version,
+            ignore_pkgs_as_normalize=ignore_pkgs_as_normalize,
+        )
+        or _can_skip_unselected_package(pkg_name, pkgs_as_normalize)
+        or _can_skip_excluded_system_package(pkg_name, include_from_system)
+    )
+
+
+@validate_cwe_1287_args
+def _identify_package(pkg: Distribution) -> tuple[str, str]:
+    """Get the normalized identity of an installed package.
+
+    Args:
+        pkg: The installed package.
+
+    Returns:
+        A tuple of the normalized name and the normalized `name:version`
+        (same as `normalize_pkg_name_and_version`).
+
+    Raises:
+        ValueError: if `pkg` is falsey.
+    """
+    pkg_name = normalize_pkg_name(pkg.metadata["name"])
+    pkg_version = normalize_version(pkg.metadata["version"])
+    return pkg_name, f"{pkg_name}:{pkg_version}"
+
+
+# --- 2. Collect the license information ---
+@validate_cwe_1287_args
+def _collect_package_licenses(
+    pkg: Distribution,
+    conf: Configuration,
+) -> tuple[_PackageInfo, set[str]]:
+    """Collect the information and the licenses of one package.
+
+    The licenses are selected by source (`--from`) and cached sorted in
+    `pkg_info["license"]` for the API.
+
+    Args:
+        pkg: The installed package.
+        conf: The configuration.
+
+    Returns:
+        A tuple of the package information and the set of its license names.
+
+    Raises:
+        ValueError: if `pkg` or `conf` is falsey.
+    """
+    pkg_info = _get_pkg_info(pkg, **vars(conf))
+    license_names = select_license_by_source(
+        conf.from_,
+        cast(list[str], pkg_info["license_classifier"]),
+        cast(str, pkg_info["license_metadata"]),
+        cast(str, pkg_info["license_expression"]),
+    )
+    pkg_info["license"] = sorted(license_names)  # cached for API
+    return pkg_info, license_names
+
+
+# --- 3. Apply the license audit policies (warn, fail, allow) ---
+def _should_warn_on(
+    license_names: set[str],
+    warn_on_licenses: set[str],
+    partial_match: bool,
+) -> set[str]:
+    """Evaluate which of the package licenses are `--warn-on` licenses.
+
+    This only evaluates; it has no side effects. See `_trigger_warn_on` for
+    the output action, and `_check_warn_on` for both together.
+
+    Args:
+        license_names: The licenses of the package.
+        warn_on_licenses: The `--warn-on` licenses. Empty means no check.
+        partial_match: True to match when a `--warn-on` value is contained
+            in a license (case-insensitive), instead of the whole license.
+
+    Returns:
+        The licenses of the package that should trigger a warning
+        (empty if none).
+    """
+    warned_licenses: set[str]
+    if not warn_on_licenses:
+        return set()
+    if not partial_match:
+        warned_licenses = case_insensitive_set_intersect(
+            license_names, warn_on_licenses
+        )
+    else:
+        warned_licenses = case_insensitive_partial_match_set_intersect(
+            license_names, warn_on_licenses
+        )
+    return warned_licenses
+
+
+@validate_cwe_1287_args
+def _trigger_warn_on(
+    warned_licenses: set[str],
+    pkg_info: _PackageInfo,
+) -> None:
+    """Issue the `--warn-on` warning for the package to stderr.
+
+    This is the output action only (see `_should_warn_on` for the check).
+    It may be relocated to the output modules later.
+
+    Args:
+        warned_licenses: The licenses that triggered the warning.
+        pkg_info: The information of the package (`name` and `version` are
+            used in the message).
+    """
+    _warn_str_token: str = f"{LEGACY_TOKEN} "  # token followed by space
+    _warn_str_warned_stub = _warn_str_token.join(
+        sorted(warned_licenses)
+    ).rstrip(" ")
+    _warn_message = (
+        f"warn-on license {_warn_str_warned_stub} was found for "
+        f"package {pkg_info['name']}:{pkg_info['version']}\n"
+    )
+    # See GHI-542: eventually add check for console (see `.isatty()`) or raise python warning from warnings
+    sys.stderr.write(_warn_message)
+
+
+def _check_warn_on(
+    license_names: set[str],
+    warn_on_licenses: set[str],
+    partial_match: bool,
+    pkg_info: _PackageInfo,
+) -> None:
+    """Evaluate if the package has a `--warn-on` license and conditionally issue a warning to stderr as needed.
+
+    The evaluation is done by `_should_warn_on` and the warning by
+    `_trigger_warn_on`. Does nothing if `warn_on_licenses` is empty.
+
+    Args:
+        license_names: The licenses of the package.
+        warn_on_licenses: The `--warn-on` licenses.
+        partial_match: True to use partial matching (`--partial-match`).
+        pkg_info: The information of the package.
+    """
+    warned_licenses = _should_warn_on(
+        license_names, warn_on_licenses, partial_match
+    )
+    if warned_licenses:
+        _trigger_warn_on(warned_licenses, pkg_info)
+
+
+def _check_fail_on(
+    license_names: set[str],
+    fail_on_licenses: set[str],
+    partial_match: bool,
+    pkg_info: _PackageInfo,
+) -> None:
+    """Evaluate if the package has a `--fail-on` license and conditionally raise to exit with an error.
+
+    Does nothing if `fail_on_licenses` is empty. Otherwise, if a license of
+    the package is a `--fail-on` license, the message is written to stderr
+    and the program exits with exit code 1.
+    See [GHI-397](https://github.com/poetry-in-the-code/pip-licenses/issues/397)
+
+    Args:
+        license_names: The licenses of the package.
+        fail_on_licenses: The `--fail-on` licenses.
+        partial_match: True to use partial matching (`--partial-match`).
+        pkg_info: The information of the package.
+
+    Raises:
+        SystemExit: with exit code 1, when a `--fail-on` license is found.
+    """
+    if fail_on_licenses:
+        failed_licenses: set[str]
+        if not partial_match:
+            failed_licenses = case_insensitive_set_intersect(
+                license_names, fail_on_licenses
+            )
+        else:
+            failed_licenses = case_insensitive_partial_match_set_intersect(
+                license_names, fail_on_licenses
+            )
+        if failed_licenses:
+            _fail_str_token: str = (
+                f"{LEGACY_TOKEN} "  # token followed by space
+            )
+            _fail_str_fail_stub = _fail_str_token.join(
+                sorted(failed_licenses)
+            ).rstrip(" ")
+            _fail_message = (
+                f"fail-on license {_fail_str_fail_stub} was found for "
+                f"package {pkg_info['name']}:{pkg_info['version']}\n"
+            )
+            sys.stderr.write(_fail_message)
+            raise SystemExit(_fail_message, 1) from None
+
+
+def _check_allow_only(
+    license_names: set[str],
+    allow_only_licenses: set[str],
+    partial_match: bool,
+    pkg_info: _PackageInfo,
+) -> None:
+    """Evaluate if the package has an `--allow-only` license and conditionally raise to exit with an error.
+
+    Does nothing if `allow_only_licenses` is empty. Otherwise, if none of
+    the licenses of the package is an `--allow-only` license, the message
+    is written to stderr and the program exits with exit code 1.
+    See [GHI-397](https://github.com/poetry-in-the-code/pip-licenses/issues/397)
+
+    Args:
+        license_names: The licenses of the package.
+        allow_only_licenses: The `--allow-only` licenses.
+        partial_match: True to use partial matching (`--partial-match`).
+        pkg_info: The information of the package.
+
+    Raises:
+        SystemExit: with exit code 1, when no license of the package is
+            allowed.
+    """
+    if allow_only_licenses:
+        uncommon_licenses: set[str]
+        if not partial_match:
+            # placeholder for case_and_type_insensitive_set_diff_helper(
+            uncommon_licenses = case_insensitive_set_diff(
+                license_names, allow_only_licenses
+            )
+        else:
+            uncommon_licenses = set(
+                case_insensitive_partial_match_set_diff(
+                    license_names, allow_only_licenses
+                )
+            )
+
+        if len(uncommon_licenses) == len(license_names):
+            _allow_str_token: str = (
+                f"{LEGACY_TOKEN} "  # token followed by space
+            )
+            _not_allow_msg_stub = _allow_str_token.join(
+                sorted(uncommon_licenses)
+            ).rstrip(" ")
+            _detail_msg_list = "\n\t".join(sorted(allow_only_licenses))
+            # and put it all together
+            _not_allowed_message = (
+                f"license {_not_allow_msg_stub} not in allow-only licenses "
+                "was found for "
+                f"package {pkg_info['name']}:{pkg_info['version']}\n"
+                f"Allowed licenses must be one of:\n\t{_detail_msg_list}\n\n"
+            )
+            sys.stderr.write(_not_allowed_message)
+            raise SystemExit(_not_allowed_message, 1) from None
+
+
+def _apply_license_policies(
+    license_names: set[str],
+    pkg_info: _PackageInfo,
+    *,
+    warn_on_licenses: set[str],
+    fail_on_licenses: set[str],
+    allow_only_licenses: set[str],
+    partial_match: bool,
+) -> None:
+    """Apply the license audit policies to one package.
+
+    The policies run in this order: `--warn-on` (warns to stderr), then
+    `--fail-on` and `--allow-only` (exit with exit code 1). Each one does
+    nothing when its licenses are empty.
+
+    Args:
+        license_names: The licenses of the package.
+        pkg_info: The information of the package.
+        warn_on_licenses: The `--warn-on` licenses.
+        fail_on_licenses: The `--fail-on` licenses.
+        allow_only_licenses: The `--allow-only` licenses.
+        partial_match: True to use partial matching (`--partial-match`).
+
+    Raises:
+        SystemExit: with exit code 1, from the fail-on and allow-only checks.
+    """
+    _check_warn_on(license_names, warn_on_licenses, partial_match, pkg_info)
+    _check_fail_on(license_names, fail_on_licenses, partial_match, pkg_info)
+    _check_allow_only(
+        license_names, allow_only_licenses, partial_match, pkg_info
+    )
+
+
+# --- 4. Deliver the result ---
+# NOTE: the parameter is still named `args` (not `conf`) because this is
+# public API and its name is not stable yet, see
+# [GHI-81](https://github.com/poetry-in-the-code/pip-licenses/issues/81)
 def get_packages(
     args: Configuration,
 ) -> Iterator[
     dict[str, Union[str, list[str], dict[str, Union[str, list[str], None]]]]
 ]:
+    """Yield the information of each installed package that is kept.
+
+    Orchestrates the helpers: identify and filter the package, collect its
+    licenses, apply the license policies, and yield the result.
+
+    Args:
+        args: The configuration. (Experimental name, see GHI-81.)
+
+    Yields:
+        The information of each package (see `_PackageInfo`).
+
+    Raises:
+        SystemExit: with exit code 1, from the fail-on and allow-only
+            policies.
+    """
     # for now, let's over-simplify the search-path to a string list
     search_paths: list[str] = list(
         _check_python_arg_for_search_path(config=args)
     )
     pkgs = importlib_metadata.distributions(path=search_paths)
-    ignore_pkgs_as_normalize = [
-        normalize_pkg_name_and_version(badpkg)
-        for badpkg in args.ignore_packages
-    ]
-    pkgs_as_normalize = list(deduplicate_and_normalize(args.packages))
+    ignore_pkgs_as_normalize = _extract_ignored_set(conf=args)
+    pkgs_as_normalize = _extract_selected_set(conf=args)
 
     # filter None types out
     fail_on_licenses = _filter_license_input(args.fail_on)
@@ -1749,100 +2820,25 @@ def get_packages(
 
     found_any = False
     for pkg in pkgs:
-        pkg_name = normalize_pkg_name(pkg.metadata["name"])
-        pkg_version = normalize_version(pkg.metadata["version"])
-        pkg_name_and_version = f"{pkg_name}:{pkg_version}"  # same as normalize_pkg_name_and_version
-
-        if (
-            pkg_name.lower() in ignore_pkgs_as_normalize
-            or pkg_name_and_version.lower() in ignore_pkgs_as_normalize
+        pkg_name, pkg_name_and_version = _identify_package(pkg)
+        if _should_skip_package(
+            pkg_name,
+            pkg_name_and_version,
+            args,
+            ignore_pkgs_as_normalize=ignore_pkgs_as_normalize,
+            pkgs_as_normalize=pkgs_as_normalize,
         ):
-            continue  # pragma: no cover
-
-        if pkgs_as_normalize and pkg_name not in pkgs_as_normalize:
             continue
 
-        if not args.include_from_system and pkg_name in SYSTEM_PACKAGES:
-            continue
-
-        pkg_info = _get_pkg_info(pkg, **vars(args))
-
-        license_names = select_license_by_source(
-            args.from_,
-            cast(list[str], pkg_info["license_classifier"]),
-            cast(str, pkg_info["license_metadata"]),
-            cast(str, pkg_info["license_expression"]),
+        pkg_info, license_names = _collect_package_licenses(pkg, args)
+        _apply_license_policies(
+            license_names,
+            pkg_info,
+            warn_on_licenses=warn_on_licenses,
+            fail_on_licenses=fail_on_licenses,
+            allow_only_licenses=allow_only_licenses,
+            partial_match=args.partial_match,
         )
-        pkg_info["license"] = sorted(license_names)  # cached for API
-
-        if warn_on_licenses:
-            warned_licenses = set()
-            if not args.partial_match:
-                warned_licenses = case_insensitive_set_intersect(
-                    license_names, warn_on_licenses
-                )
-            else:
-                warned_licenses = case_insensitive_partial_match_set_intersect(
-                    license_names, warn_on_licenses
-                )
-            if warned_licenses:
-                _warn_message = (
-                    "warn-on license {} was found for package {}:{}\n".format(
-                        "; ".join(sorted(warned_licenses)),
-                        pkg_info["name"],
-                        pkg_info["version"],
-                    )
-                )
-                sys.stderr.write(_warn_message)
-
-        if fail_on_licenses:
-            failed_licenses = set()
-            if not args.partial_match:
-                failed_licenses = case_insensitive_set_intersect(
-                    license_names, fail_on_licenses
-                )
-            else:
-                failed_licenses = case_insensitive_partial_match_set_intersect(
-                    license_names, fail_on_licenses
-                )
-            if failed_licenses:
-                _fail_message = (
-                    "fail-on license {} was found for package {}:{}\n".format(
-                        "; ".join(sorted(failed_licenses)),
-                        pkg_info["name"],
-                        pkg_info["version"],
-                    )
-                )
-                sys.stderr.write(_fail_message)
-                raise SystemExit(_fail_message, 1) from None
-
-        if allow_only_licenses:
-            uncommon_licenses = set()
-            if not args.partial_match:
-                # placeholder for case_and_type_insensitive_set_diff_helper(
-                uncommon_licenses = case_insensitive_set_diff(
-                    license_names, allow_only_licenses
-                )
-            else:
-                uncommon_licenses = set(
-                    case_insensitive_partial_match_set_diff(
-                        license_names, allow_only_licenses
-                    )
-                )
-
-            if len(uncommon_licenses) == len(license_names):
-                _not_allowed_message = (
-                    "license {} not in allow-only licenses was found"
-                    " for package {}:{}\n"
-                    "Allowed licenses must be one of:\n\t{}\n\n"
-                ).format(
-                    "; ".join(sorted(uncommon_licenses)),
-                    pkg_info["name"],
-                    pkg_info["version"],
-                    "\n\t".join(sorted(allow_only_licenses)),
-                )
-                sys.stderr.write(_not_allowed_message)
-                raise SystemExit(_not_allowed_message, 1) from None
 
         found_any = True
         yield pkg_info

@@ -36,15 +36,17 @@ from collections.abc import (
 from io import open as _real_io_open
 from pathlib import Path  # noqa: F401  -- used by load_config_from_file
 
-# PEP 649 does not support annotations that are conditionally defined in the body of a module
-from typing import (
-    TYPE_CHECKING,  # noqa: F401 -- DEPRECIATED in v6.0+ -- see PEP 749
-    Union,
-    cast,  # noqa: F401 -- Re-export as part of internal typing API?
-)
-
 from prettytable import (
     PrettyTable,  # noqa: F401 -- Re-export as part of internal typing API
+)
+
+# see GHI-360
+# PEP 649 does not support annotations that are conditionally defined in the body of a module
+from ._static_types_bridge import (
+    # TYPE_CHECKING,  # -- DEPRECIATED in v6.0+ -- see PEP 749
+    SetLike,  # noqa: F401 -- Re-export as part of our internal typing API
+    Union,
+    cast,  # noqa: F401 -- Re-export as part of internal typing API?
 )
 
 # From our own stuff (pip-licenses)
@@ -93,10 +95,10 @@ from .constants import (
 #    case_insensitive_set_diff,
 #    case_insensitive_set_intersect,
 # )
-# TODO: this probably goes somewhere else
-from .sorting import (
-    SetLike,  # noqa: F401 -- Re-export as part of our internal typing API
-)
+# DEPRECATED from public API as of v6.0.3
+# from .sorting import (
+#     SetLike,
+# )
 
 
 def _approximate_normal_pkg_name(non_pep_name: str) -> str:

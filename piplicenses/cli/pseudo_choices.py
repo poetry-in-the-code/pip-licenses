@@ -46,8 +46,13 @@ from . import (
 
 
 class NoValueEnum(Enum):
-    def __repr__(self) -> str:  # pragma: no cover
-        return f"<{self.__class__.__name__}.{self.name}>"
+    """Non-numerical valued enums."""
+
+    def __str__(self) -> str:
+        return self.name
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__qualname__}.{self.name}>"
 
 
 class FromArg(NoValueEnum):
@@ -77,6 +82,7 @@ class FormatArg(NoValueEnum):
     JSON = J = auto()
     JSON_LICENSE_FINDER = JLF = auto()
     CSV = auto()
+    # placeholder for 490
 
 
 def value_to_enum_key(value: str) -> str:

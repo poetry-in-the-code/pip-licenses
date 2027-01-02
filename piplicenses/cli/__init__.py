@@ -46,11 +46,14 @@ from pathlib import Path
 
 from .. import (
     LEGACY_TOKEN,  # noqa: F401 -- (used by piplicenses.cli.config)
-    Union,
     __pkgname__,
     __summary__,
     __version__,
     _real_io_open,
+)
+from .._static_types_bridge import (
+    FalseDichotomy,
+    Union,
     cast,
 )
 
@@ -64,7 +67,6 @@ from ._mutually_exclusive_toggle import (
 from .config import (
     DEFAULT_PYTHON,
     Configuration,
-    CustomNamespace,  # noqa: F401 -- to be deprecated in v6
 )
 
 # if TYPE_CHECKING:
@@ -96,7 +98,7 @@ def get_sortby(args: Configuration) -> str:
 
 
 # See https://docs.python.org/3.15/library/argparse.html#color
-DEFAULT_USE_COLOR: Union[bool, None] = (
+DEFAULT_USE_COLOR: FalseDichotomy = (
     True if sys.version_info == (3, 14) else None
 )
 
@@ -110,7 +112,7 @@ class CustomHelpFormatter(
         indent_increment: int = 2,
         max_help_position: int = 24,
         width: Union[int, None] = None,
-        color: Union[bool, None] = DEFAULT_USE_COLOR,
+        color: FalseDichotomy = DEFAULT_USE_COLOR,
     ) -> None:
         max_help_position = 30  # Minor Regression BUG from backport
         kwargs = {

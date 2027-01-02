@@ -29,7 +29,9 @@
 """
 pip-licenses.output.tables
 
-To be documented.
+Not part of the public API.
+
+To be further documented before v6.2.0.
 """
 
 from collections import Counter
@@ -85,6 +87,52 @@ def factory_styled_table_with_args(
     args: Configuration,
     output_fields: Union[SetLike, Sequence[str]] = DEFAULT_OUTPUT_FIELDS,
 ) -> PrettyTable:
+    """Create an empty table configured for the requested output format.
+
+    The table's field names are set to `output_fields`. The function applies
+    shared settings (left alignment and headers), then configures the table or
+    selects a specialized table class based on `args.format_`.
+
+    Formats with a visible border are Markdown, reStructuredText (RST),
+    Confluence, and JSON. Markdown uses header-only horizontal rules; RST uses
+    rules between all rows; Confluence disables horizontal rules. JSON, CSV,
+    JSON License Finder, and plain-vertical output use their respective
+    specialized table classes.
+
+    Args:
+        args: Configuration object. Its `format_` attribute selects the
+            output format.
+        output_fields: Ordered field names for the table. Prefer a sequence:
+            an unordered set may produce inconsistent column order.
+
+    Returns:
+        An empty `PrettyTable` configured for the selected format. Depending
+        on `args.format_`, the returned object may be a specialized subclass.
+
+    Doctests:
+        These examples assume `FormatArg`, `HRuleStyle`, and this function
+        are available in the module namespace.
+
+        >>> from types import SimpleNamespace
+        >>> fields = ("name", "version")
+        >>> table = factory_styled_table_with_args(
+        ...     SimpleNamespace(format_=FormatArg.MARKDOWN), fields
+        ... )
+        >>> list(table.field_names)
+        ['name', 'version']
+        >>> table.border
+        True
+        >>> table.hrules == HRuleStyle.HEADER
+        True
+
+        >>> table = factory_styled_table_with_args(
+        ...     SimpleNamespace(format_=FormatArg.CSV), fields
+        ... )
+        >>> type(table).__name__
+        'CSVPrettyTable'
+        >>> list(table.field_names)
+        ['name', 'version']
+    """
     table = PrettyTable()
     table.field_names = output_fields  # type: ignore[assignment]
     table.align = "l"  # type: ignore[assignment]

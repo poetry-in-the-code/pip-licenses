@@ -5,7 +5,8 @@
 * Aligned project with [PEP-508](https://peps.python.org/pep-0508) name normalization.
 * Fixed a CWE-238 via adversarial non-PEP-508 filenames.
 * Improved `--summary` output: keep the columns in `Count`, `License` order, so the header matches the rows in every output format, see PR #495 & PR #504
-* Fixes regression: Fall back to searching the package files for license texts when no `License-File` is declared, see GHI #469
+* Fixes regression: Fall back to searching the package files for license texts when no `License-File` is declared, see GHI #469 (remains deprecated)
+* Additional stability improvements
 
 ### 6.0.2
 

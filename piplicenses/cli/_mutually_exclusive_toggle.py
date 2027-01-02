@@ -37,6 +37,7 @@ both mutate args.with_license_files = True/False.
 # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
 from typing import Union
 
+from .._static_types_bridge import FalseDichotomy
 from ._argparse_bridge import argparse
 from ._flags import (
     FORMAT_TOGGLE_FLAGS_MAP,
@@ -134,7 +135,7 @@ def add_mutually_exclusive_flag_pair(
     disable_flag: str,
     dest: str,
     help_text: str,
-    default: Union[bool, None] = None,
+    default: FalseDichotomy = None,
 ) -> Union[argparse.ArgumentParser, argparse._ArgumentGroup]:
     """Add a single v6 pair to a mutually exclusive group.
 

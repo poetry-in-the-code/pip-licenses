@@ -29,11 +29,10 @@
 from typing import Union
 
 from . import (
+    SetLike,  # only used for type hints
     __pkgname__,  # noqa: F401 -- Re-export as part of data API
     __version__,  # noqa: F401 -- Re-export as part of data API
 )
-
-SetLike = Union[set[str], list[str], tuple, frozenset]
 
 
 def case_insensitive_set_intersect(
