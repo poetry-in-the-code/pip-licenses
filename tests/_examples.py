@@ -198,7 +198,9 @@ class ExampleRunner:
         _args = [
             "bash",
             "-c",
-            f"source {script.path!s}",
+            # Pass the filename as Bash's $0 so the script receives no arguments.
+            'source "$0"',
+            script.path.as_posix(),
         ]
         try:
             result = subprocess.run(  # nosec

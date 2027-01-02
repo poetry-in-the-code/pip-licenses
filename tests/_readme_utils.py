@@ -26,7 +26,6 @@
 
 """Test utilities for README.md documentation example testing."""
 
-import os
 import re
 
 # from dataclasses import dataclass
@@ -84,25 +83,24 @@ def discover_examples(
     )
 
     scripts: list[ExampleScript] = []
+    examples_dir = examples_dir.absolute()
+    root = examples_dir.resolve()
 
-    # Use paths relative to examples_dir because the regex includes the
-    # directory name, e.g. "01-basic/01-basic-usage.sh".
     for script_path in examples_dir.rglob("*.sh"):
-        if not script_path.is_file():
+        # Match only the group and file, independent of the checkout prefix.
+        relative_path = script_path.relative_to(examples_dir)
+        if pattern.fullmatch(relative_path.as_posix()) is None:
             continue
-
-        # mod_path = script_path.relative_to(os.getcwd()).as_posix()
-        relative_path = script_path.relative_to(examples_dir).as_posix()
-
-        if pattern.fullmatch(relative_path) is None:
+        if (
+            not script_path.is_file()
+            or script_path.resolve() != root / relative_path
+        ):
             continue
 
         try:
-            dot_path = Path(os.getcwd())
-            full_script_path = (
-                dot_path / script_path.relative_to(os.getcwd()).as_posix()
-            )
-            scripts.append(ExampleScript.from_path(full_script_path))
+            script = ExampleScript.from_path(relative_path)
+            script.path = script_path
+            scripts.append(script)
         except ValueError as e:
             print(f"Skipping {script_path}: {e}", file=stderr)
 

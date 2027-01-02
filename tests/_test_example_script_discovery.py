@@ -29,9 +29,11 @@ tests.TestExampleScriptDiscovery
 To be documented?
 """
 
-# import os
+import os
+
 # import re  # used by TestExampleScriptDiscovery.test_example_script_naming
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import (
     # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
     ClassVar,  # extra -- only used for guiding mypy
@@ -85,6 +87,38 @@ class TestExampleScriptDiscovery(unittest.TestCase):
         self.assertNotIn(
             "common.sh", names, "common.sh should not be in discovered scripts"
         )
+
+    def test_discover_examples_outside_checkout(self) -> None:
+        """Default paths must not depend on the caller's working directory."""
+        original = Path.cwd()
+        with TemporaryDirectory() as elsewhere:
+            try:
+                os.chdir(elsewhere)
+                scripts = discover_examples()
+            finally:
+                os.chdir(original)
+
+        self.assertIn(
+            self.examples_dir / "01-basic" / "01-basic-usage.sh",
+            [script.path for script in scripts],
+        )
+
+    def test_discover_examples_in_named_directory(self) -> None:
+        """Only the group and filename participate in the naming convention."""
+        with TemporaryDirectory() as directory:
+            examples = Path(directory) / "Sample checkout 1.0" / "examples"
+            group = examples / "01-basic"
+            group.mkdir(parents=True)
+            script = group / "01-basic-usage.sh"
+            script.touch()
+            (group / "11-basic-other.sh").touch()
+            (examples / "common.sh").touch()
+
+            found = discover_examples(examples)
+            self.assertEqual(
+                [(item.path, item.name, item.number) for item in found],
+                [(script, script.name, 1)],
+            )
 
     def test_examples_sorted(self) -> None:
         """Verify examples are sorted by number."""
