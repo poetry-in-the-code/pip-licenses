@@ -41,12 +41,29 @@ from ._examples import (
 # MARK: Discovery Functions
 
 
+def default_project_dir() -> Path:
+    """Return the project directory relative to this helper."""
+    project_dir = Path(__file__).parents[1]
+    if not project_dir.is_dir():
+        msg = f"Worktree directory not found: {project_dir}"
+        raise FileNotFoundError(msg)
+    return project_dir
+
+
+def default_project_readme_path() -> Path:
+    """Return the path to the project's README.md file."""
+    readme_path = default_project_dir() / "README.md"
+    if not readme_path.is_file():
+        msg = f"README not found: {readme_path}"
+        raise FileNotFoundError(msg)
+    return readme_path
+
+
 def default_examples_dir() -> Path:
     """Convenience function to simplify finding the dir ../../docs/examples/"""
-    _repo_root = Path(__file__).parent.parent
-    _examples_dir = _repo_root / "docs" / "examples"
+    _examples_dir: Path = default_project_dir() / "docs" / "examples"
 
-    if not _examples_dir.exists():
+    if not _examples_dir.is_dir():
         msg = f"Examples directory not found: {_examples_dir}"
         raise FileNotFoundError(msg) from None
 
@@ -119,13 +136,11 @@ def load_readme(readme_path: Optional[Path] = None) -> str:
         Full README.md content
 
     Raises:
-        FileNotFoundError: If README doesn't exist
+        FileNotFoundError: If the README path is missing or is not a file
     """
     if readme_path is None:
-        repo_root = Path(__file__).parent.parent
-        readme_path = repo_root / "README.md"
-
-    if not readme_path.exists():
+        readme_path = default_project_readme_path()
+    elif not readme_path.is_file():
         msg = f"README not found: {readme_path}"
         raise FileNotFoundError(msg)
 
@@ -135,6 +150,8 @@ def load_readme(readme_path: Optional[Path] = None) -> str:
 
 __all__ = [
     """default_examples_dir""",
+    """default_project_dir""",
+    """default_project_readme_path""",
     """discover_examples""",
     """load_readme""",
 ]
