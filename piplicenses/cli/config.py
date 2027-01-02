@@ -1000,7 +1000,7 @@ class Configuration(argparse.Namespace):
             if _pre_processed_name in _mapping:
                 # Heuristic: warn if in any thru last alias (penultimate)
                 if (
-                    not "6.0" in __version__
+                    "6.0." not in __version__
                 ) and _pre_processed_name in _mapping[:-2]:
                     warnings.warn(
                         "Configuration attributes have changed, e.g.,"
