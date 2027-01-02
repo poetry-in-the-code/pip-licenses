@@ -108,6 +108,31 @@ source "venv/$(basename "$(git rev-parse --show-toplevel)")/bin/activate"
 python -m unittest tests.test_readme_examples -v
 ```
 
+### Adding an example
+
+Start from an existing script in the same group. For a JSON summary, copy
+[the JSON example](docs/examples/20-format/24-format-json.sh) to
+`docs/examples/20-format/28-format-json-summary.sh` if 28 is still free.
+The `20-format` directory groups examples in the twenties. Keep the topic
+`format` in the filename and choose a suffix that describes the new case.
+
+Update the description and prerequisites. Keep the setup that locates
+`common.sh` relative to the script, checks the prerequisites and calls
+`init_demo`. Replace the command with a single quoted command line, such as
+`run_command "pip-licenses --format=json --summary"`.
+
+With the test dependencies installed, check the script syntax and look for
+the new filename in the discovery output. Run both from the repository root.
+
+```bash
+bash -n docs/examples/20-format/28-format-json-summary.sh
+python -m unittest tests.test_readme_examples.TestDocumentationStatus
+```
+
+For this example, run `bash docs/scripts/gen_output.sh 28 format json-summary`
+in the disposable checkout containing the new script. Review the generated
+snippet before updating the README.
+
 ## Security policy
 
 If you find a significant vulnerability, or evidence of one, please report it privately.
