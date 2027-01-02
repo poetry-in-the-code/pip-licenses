@@ -10,8 +10,8 @@ import sys
 import tempfile
 import unittest
 import venv
-import warnings
-from contextlib import redirect_stderr
+from collections.abc import Iterator
+from contextlib import contextmanager, redirect_stderr
 from enum import Enum, auto
 from importlib.metadata import Distribution
 from io import StringIO
@@ -105,6 +105,10 @@ from piplicenses.core import (
     extract_maintainers,
 )
 from piplicenses.output.tables import _handle_multiple_value_field
+from tests._distribution_fixture import (
+    PackageSpec,
+    create_distribution_fixture,
+)
 
 if TYPE_CHECKING:  # TODO: refactor to bridge module for PEP-749 changes
     if sys.version_info >= (3, 10):
@@ -123,58 +127,28 @@ with open("tests/fixtures/unicode_characters.txt", encoding="utf-8") as f:
     UNICODE_APPENDIX = f.readline().replace("\n", "")
 
 
-def importlib_metadata_distributions_mocked(
-    *args: Any, **kwargs: Any
-) -> list[Distribution]:
-    class DistributionMocker(Distribution):
-        def __init__(self, orig_dist: Distribution) -> None:
-            self.__dist = orig_dist
-
-        @property
-        def metadata(self) -> PackageMetadata:
-            return EmailMessageMocker(self.__dist.metadata)
-
-        if sys.version_info >= (3, 15):
-
-            def locate_file(
-                self,
-                path: Union[str, os.PathLike[str]],
-            ) -> SimplePath:
-                if self.__dist:
-                    return self.__dist.locate_file(path)
-                raise NotImplementedError("Mocker is not able to do that.")
-
-            def read_text(self, filename: str) -> Union[str, None]:
-                if self.__dist:
-                    return self.__dist.read_text(filename)
-                return None
-
-    class EmailMessageMocker(email.message.Message):
-        def __init__(self, orig_msg: PackageMetadata) -> None:
-            self.__msg = orig_msg
-
-        def __getattr__(self, attr: str) -> Any:  # noqa: ANN401
-            return getattr(self.__msg, attr)
-
-        # Morally, the return type should be `email.message.Message._HeaderType | None`
-        # Mocking with Any
-        def __getitem__(self, key: str) -> Any:  # noqa: ANN401  # ty: ignore[invalid-method-override]
-            if key.lower() == "name":
-                return self.__msg["name"] + " " + UNICODE_APPENDIX
-            return self.__msg[key]
-
-    packages = list(importlib_metadata_distributions_orig(*args, **kwargs))
-    with warnings.catch_warnings(record=True) as w:
-        warnings.simplefilter("always")
-        packages[-1] = DistributionMocker(packages[-1])  # type: ignore[abstract]
-    return packages
-
-
-importlib_metadata_distributions_orig = (
-    piplicenses.importlib_metadata.distributions
-    if "6.0." in __version__
-    else piplicenses.core.importlib_metadata.distributions
-)
+@contextmanager
+def _unicode_distribution() -> Iterator[None]:
+    # GHI-548: the last installed distribution may be a system package
+    # that get_packages skips after normalizing its name.
+    with tempfile.TemporaryDirectory() as tmp:
+        create_distribution_fixture(
+            Path(tmp),
+            PackageSpec(
+                raw_metadata=(
+                    "Metadata-Version: 2.4\n"
+                    f"Name: sample{UNICODE_APPENDIX}\n"
+                    "Version: 1.0\n"
+                    f"Summary: caf\u00e9{UNICODE_APPENDIX}\n"
+                    "License: MIT\n\n"
+                )
+            ),
+        )
+        with patch(
+            "piplicenses.core._check_python_arg_for_search_path",
+            return_value=[tmp],
+        ):
+            yield
 
 
 class FilterStringTests(unittest.TestCase):
@@ -1066,29 +1040,22 @@ class TestGetLicenses(CommandLineTestCase):
         self.assertEqual(HRuleStyle.HEADER, table.hrules)
 
     def test_format_rst_without_filter(self) -> None:
-        piplicenses.importlib_metadata.distributions = (  # ty: ignore[invalid-assignment]
-            importlib_metadata_distributions_mocked
-        )
         format_rst_args = ["--format=rst"]
         args = self.parser.parse_args(format_rst_args)
-        table = create_licenses_table(args)
+        with _unicode_distribution():
+            table = create_licenses_table(args)
 
         self.assertIn("l", table.align.values())
         self.assertTrue(table.border)
         self.assertTrue(table.header)
         self.assertEqual("+", table.junction_char)
         self.assertEqual(HRuleStyle.ALL, table.hrules)
-        piplicenses.importlib_metadata.distributions = (
-            importlib_metadata_distributions_orig
-        )
 
     def test_format_rst_default_filter(self) -> None:
-        piplicenses.importlib_metadata.distributions = (  # ty: ignore[invalid-assignment]
-            importlib_metadata_distributions_mocked
-        )
         format_rst_args = ["--format=rst", "--filter-strings"]
         args = self.parser.parse_args(format_rst_args)
-        table = create_licenses_table(args)
+        with _unicode_distribution():
+            table = create_licenses_table(args)
 
         self.assertIn("l", table.align.values())
         self.assertTrue(table.border)
@@ -1096,9 +1063,6 @@ class TestGetLicenses(CommandLineTestCase):
         self.assertEqual("+", table.junction_char)
         self.assertEqual(HRuleStyle.ALL, table.hrules)
         self.check_rst(str(table))
-        piplicenses.importlib_metadata.distributions = (
-            importlib_metadata_distributions_orig
-        )
 
     def test_format_confluence(self) -> None:
         format_confluence_args = ["--format=confluence"]
@@ -1238,25 +1202,16 @@ class TestGetLicenses(CommandLineTestCase):
         self.assertTrue(actual.endswith("\033[0m"))
 
     def test_without_filter(self) -> None:
-        piplicenses.importlib_metadata.distributions = (  # ty: ignore[invalid-assignment]
-            importlib_metadata_distributions_mocked
-        )
         args = self.parser.parse_args([])
-        packages = list(piplicenses.get_packages(args))
-        self.assertIn(UNICODE_APPENDIX, packages[-1]["name"])
-        piplicenses.importlib_metadata.distributions = (
-            importlib_metadata_distributions_orig
-        )
+        with _unicode_distribution():
+            (package,) = piplicenses.get_packages(args)
+        self.assertEqual(package["name"], f"sample{UNICODE_APPENDIX}")
+        self.assertEqual(package["summary"], f"caf\u00e9{UNICODE_APPENDIX}")
 
     def test_with_default_filter(self) -> None:
-        piplicenses.importlib_metadata.distributions = (  # ty: ignore[invalid-assignment]
-            importlib_metadata_distributions_mocked
-        )
         args = self.parser.parse_args(["--filter-strings"])
-        packages = list(piplicenses.get_packages(args))
-        piplicenses.importlib_metadata.distributions = (
-            importlib_metadata_distributions_orig
-        )
+        with _unicode_distribution():
+            (package,) = piplicenses.get_packages(args)
         self.assertIsNotNone(
             args.filter_strings,
             f"can't find filter_strings in {args}",
@@ -1265,20 +1220,17 @@ class TestGetLicenses(CommandLineTestCase):
             args.filter_code_page,
             f"can't find filter_code_page in {args}",
         )
-        self.assertNotIn(UNICODE_APPENDIX, packages[-1]["name"])
+        self.assertEqual(package["name"], "sample")
+        self.assertEqual(package["summary"], "caf\u00e9")
 
     def test_with_specified_filter(self) -> None:
-        piplicenses.importlib_metadata.distributions = (  # ty: ignore[invalid-assignment]
-            importlib_metadata_distributions_mocked
-        )
         args = self.parser.parse_args(
             ["--filter-strings", "--filter-code-page=ascii"]
         )
-        packages = list(piplicenses.get_packages(args))
-        self.assertNotIn(UNICODE_APPENDIX, packages[-1]["summary"])
-        piplicenses.importlib_metadata.distributions = (
-            importlib_metadata_distributions_orig
-        )
+        with _unicode_distribution():
+            (package,) = piplicenses.get_packages(args)
+        self.assertEqual(package["name"], "sample")
+        self.assertEqual(package["summary"], "caf")
 
     def test_case_insensitive_set_diff(self) -> None:
         set_a = {"MIT License"}
