@@ -52,7 +52,9 @@ from dataclasses import (
     dataclass,
     field,
 )
+from pathlib import Path
 
+from .. import _real_io_open
 from .._static_types_bridge import (
     # See https://github.com/poetry-in-the-code/pip-licenses/issues/360
     Any,
@@ -66,9 +68,10 @@ from .._static_types_bridge import (
     Union,
     cast,
 )
+from ..tomli_bridge import tomllib
 from . import (
     LEGACY_TOKEN,
-    __pkgname__,  # noqa: F401 -- Re-export as part of data API  # skipcq:
+    __pkgname__,
     __version__,
     sys,
 )
@@ -106,6 +109,18 @@ DEFAULT_PYTHON: str = f"{sys.executable}"
 Should be the same as executable that imported piplicenses.cli.
 e.g., sys.executable
 """
+
+
+def load_config_from_file(pyproject_path: str) -> dict:
+    """Return the tool.pip-licenses table or an empty dict if absent.
+
+    Errors opening an existing file or parsing its TOML propagate to the caller.
+    """
+    if not pyproject_path or not Path(pyproject_path).exists():
+        return {}
+
+    with _real_io_open(pyproject_path, "rb") as f:
+        return tomllib.load(f).get("tool", {}).get(__pkgname__, {})
 
 
 def _validate_token() -> None:
@@ -1520,4 +1535,5 @@ class Configuration(argparse.Namespace):
 
 __all__ = [
     """Configuration""",
+    """load_config_from_file""",
 ]

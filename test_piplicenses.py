@@ -1682,8 +1682,12 @@ class TestUtilities(unittest.TestCase):
 
 
 class LoadConfigFromFileTests(unittest.TestCase):
-    # instead of import piplicenses as config_module
-    config_module = piplicenses
+    config_module = piplicenses.cli.config
+
+    def test_loader_is_reexported(self) -> None:
+        loader = self.config_module.load_config_from_file
+        self.assertIs(piplicenses.load_config_from_file, loader)
+        self.assertIs(piplicenses.cli.load_config_from_file, loader)
 
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -1772,7 +1776,6 @@ name = "example"
         result = self.config_module.load_config_from_file(str(pyproject_path))
         self.assertEqual(result, {"setting": "expected"})
 
-    @unittest.expectedFailure
     def test_propagates_open_error(self) -> None:
         pyproject_path = self.tmp_path / "pyproject.toml"
         pyproject_path.write_text("", encoding="utf-8")

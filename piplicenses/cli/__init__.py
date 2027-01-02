@@ -49,7 +49,6 @@ from .. import (
     __pkgname__,
     __summary__,
     __version__,
-    _real_io_open,
 )
 from .._static_types_bridge import (
     FalseDichotomy,
@@ -67,6 +66,7 @@ from ._mutually_exclusive_toggle import (
 from .config import (
     DEFAULT_PYTHON,
     Configuration,
+    load_config_from_file,
 )
 
 # if TYPE_CHECKING:
@@ -262,19 +262,6 @@ class SelectAction(argparse.Action):
     ) -> None:
         enum_cls = type(self).MAP_DEST_TO_ENUM[self.dest]
         setattr(namespace, self.dest, get_value_from_enum(enum_cls, values))
-
-
-from ..tomli_bridge import (
-    tomllib,  # type: ignore[import-not-found]  # ty: ignore[unused-type-ignore-comment]
-)
-
-
-def load_config_from_file(pyproject_path: str) -> dict:
-    if pyproject_path and Path(pyproject_path).exists():
-        with _real_io_open(pyproject_path, "rb") as f:
-            return tomllib.load(f).get("tool", {}).get(__pkgname__, {})
-        # always has implicit f.close() from 'with' so no need to re-close
-    return {}  # universal fallback to simple empty load
 
 
 def _add_scope_arguments_to_parser(
